@@ -31,12 +31,40 @@ _EVIDENCE_TERMS = (
     "finding",
     "active editor",
 )
+_ACCENT = "38;5;208;1"
+_WARNING = "33"
+_ERROR = "31"
+_INFO = "36"
 
 
-def _paint(text: str, color: str) -> str:
-    if not sys.stdout.isatty() or "NO_COLOR" in os.environ:
+def _paint(text: str, color: str, stream=None) -> str:
+    stream = stream or sys.stdout
+    if not stream.isatty() or "NO_COLOR" in os.environ:
         return text
     return f"\033[{color}m{text}\033[0m"
+
+
+def _render_table(
+    headers: tuple[str, ...], rows: list[tuple[str, ...]]
+) -> str:
+    widths = [
+        max(len(headers[index]), *(len(row[index]) for row in rows))
+        for index in range(len(headers))
+    ]
+    header = _paint(
+        "  ".join(value.ljust(widths[index]) for index, value in enumerate(headers)),
+        _ACCENT,
+    )
+    separator = "  ".join("-" * width for width in widths)
+    body = []
+    for row in rows:
+        cells = [
+            value.ljust(widths[index]) for index, value in enumerate(row)
+        ]
+        if cells:
+            cells[0] = _paint(cells[0], _INFO)
+        body.append("  ".join(cells))
+    return "\n".join([header, separator, *body])
 
 
 def _read_json(path: str) -> dict[str, Any]:
@@ -193,9 +221,16 @@ def _setup_command(args: argparse.Namespace) -> int:
             "'burp-assist tools' to inspect the Burp MCP server"
         )
 
-    print(_paint("Read-only evidence tools found", "38;5;208;1"))
-    for index, spec in enumerate(candidates, start=1):
-        print(_paint(f"  {index}. {spec['name']}", "36"))
+    print(_paint("Read-only evidence tools found", _ACCENT))
+    print(
+        _render_table(
+            ("#", "Tool"),
+            [
+                (str(index), spec["name"])
+                for index, spec in enumerate(candidates, start=1)
+            ],
+        )
+    )
     choice = input(
         _paint("Select numbers separated by commas, or Enter for all: ", "1")
     ).strip()
@@ -492,6 +527,12 @@ def _collect_command(args: argparse.Namespace) -> int:
                     )
         finally:
             store.close()
+        for warning in warnings:
+            print(
+                _paint(f"Warning: {warning}", _WARNING, sys.stderr),
+                file=sys.stderr,
+            )
+
     print(json.dumps({"collected": saved, "warnings": warnings}, indent=2))
     return 0
 
@@ -707,12 +748,25 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        return args.run(args)
+        result = args.run(args)
+        if result == 0 and sys.stderr.isatty():
+            print(
+                _paint(
+                    "Safety: this workflow does not send target requests or start scans.",
+                    "2;36",
+                    sys.stderr,
+                ),
+                file=sys.stderr,
+            )
+        return result
     except (KeyboardInterrupt, EOFError):
-        print("\nCancelled by user or input closed.", file=sys.stderr)
+        print(
+            _paint("\nCancelled by user or input closed.", _WARNING, sys.stderr),
+            file=sys.stderr,
+        )
         return 130
     except (ValueError, KeyError, LocalEndpointError, MCPError, OllamaError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(_paint(f"error: {exc}", _ERROR, sys.stderr), file=sys.stderr)
         return 2
 
 

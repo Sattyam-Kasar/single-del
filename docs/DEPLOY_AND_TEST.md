@@ -22,7 +22,10 @@ tests.
    `burp-assist.sqlite` (both are git-ignored); it does not collect Burp data
    or send traffic. The transport menu explains each choice; Ctrl+C cancels
    cleanly without saving the token. Rerunning the bootstrap reuses `.venv`
-   and reports existing setup commands rather than overwriting config.
+   and reports existing setup commands rather than overwriting config. Colors
+   are disabled automatically for non-terminal output; set `NO_COLOR=1` to
+   disable them in a terminal. The safety footer is written to stderr, keeping
+   JSON output on stdout clean.
 3. Activate the created `.venv` (`source .venv/bin/activate`, or
    `.venv\Scripts\Activate.ps1` in PowerShell). With Ollama installed and
    running with a model available, collect and analyze:

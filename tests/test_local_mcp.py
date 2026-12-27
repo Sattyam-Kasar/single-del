@@ -436,6 +436,8 @@ class LocalMCPTests(unittest.TestCase):
                 run.call_args_list[2].kwargs["env"]["BURP_MCP_TOKEN"],
                 "temporary-secret",
             )
+            self.assertIn("Transport / endpoint", output.getvalue())
+            self.assertIn("Streamable HTTP / 127.0.0.1:9877/mcp", output.getvalue())
 
     def test_deploy_rerun_detects_existing_setup_without_prompts(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -565,6 +567,77 @@ class LocalMCPTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
+
+    def test_collection_warnings_and_safety_footer_stay_off_json_stdout(self):
+        class TerminalCapture(io.StringIO):
+            def isatty(self):
+                return True
+
+        class LimitedClient:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return None
+
+            def initialize(self):
+                return {}
+
+            def list_tools(self):
+                return [
+                    {
+                        "name": "get_proxy_history",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {"count": {}, "offset": {}},
+                        },
+                        "annotations": {"readOnlyHint": True},
+                    }
+                ]
+
+            def call_read_only_tool(self, *_):
+                return {"content": [{"type": "text", "text": "history page"}]}
+
+        with tempfile.TemporaryDirectory() as directory:
+            database = f"{directory}/burp.sqlite"
+            store = Store(database)
+            engagement = create_engagement(
+                store, "local-operator", "create-warning", "authorized-test", {}, 1
+            )
+            store.close()
+            config_path = f"{directory}/burp-assist.json"
+            with open(config_path, "w", encoding="utf-8") as file:
+                json.dump(
+                    {
+                        "mcp_endpoint": "http://127.0.0.1:9876/sse",
+                        "mcp_transport": "legacy-sse",
+                        "database": database,
+                        "engagement_id": engagement["engagement_id"],
+                        "read_only_tools": ["get_proxy_history"],
+                        "tools": [
+                            {
+                                "name": "get_proxy_history",
+                                "arguments": {"count": 1, "offset": 0},
+                                "paginate": True,
+                                "max_pages": 1,
+                            }
+                        ],
+                    },
+                    file,
+                )
+            stdout, stderr = io.StringIO(), TerminalCapture()
+            with patch(
+                "copilot_contract.cli.MCPClient", return_value=LimitedClient()
+            ):
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(
+                    stderr
+                ):
+                    self.assertEqual(main(["collect", "--config", config_path]), 0)
+
+            report = json.loads(stdout.getvalue())
+            self.assertEqual(len(report["warnings"]), 1)
+            self.assertIn("Warning:", stderr.getvalue())
+            self.assertIn("Safety:", stderr.getvalue())
 
     def test_only_local_http_endpoints_are_accepted(self):
         for endpoint in (

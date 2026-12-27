@@ -23,7 +23,9 @@ setup. The transport choices are briefly described in the prompt; Ctrl+C
 cancels cleanly, and the token is not saved. Use `py deploy.py` instead of
 `python deploy.py` on Windows. Rerunning the command reuses `.venv`; if the
 config already exists, it shows the existing collect/analyze commands without
-reconfiguring or overwriting anything.
+reconfiguring or overwriting anything. The CLI uses color only in terminals;
+set `NO_COLOR=1` to disable it. Interactive commands show a concise safety
+footer on stderr so JSON output remains machine-readable.
 
 The wizard lists supported read-only history/finding tools and asks which to
 configure, plus an engagement label, authorization reference, and in-scope
