@@ -1,0 +1,202 @@
+# Burp Assist
+
+Burp Assist collects selected Burp MCP evidence, redacts common credentials,
+stores evidence and audit events in SQLite, and asks a local Ollama model for
+passive observations and offline security hypotheses. Both the modern
+Professional MCP server and the legacy PortSwigger MCP Server extension are
+supported. Burp MCP and Ollama must be reachable on the same laptop through
+loopback addresses. There is no Tailnet, Colab connection, remote model call,
+request-sending tool, or autonomous scan in this workflow.
+
+## Install
+
+Use Python 3.11 or newer from the repository root:
+
+```sh
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -e .
+```
+
+In Burp, start the MCP server and keep it bound to loopback. `tools` lists
+server tools and schemas; it does not invoke them.
+
+**Built-in Burp Professional MCP** uses Streamable HTTP and the default
+`http://127.0.0.1:9877/mcp` endpoint. In Burp, create an agent and its token.
+Enter the token without echoing it, then inspect the tools:
+
+```sh
+read -rsp "Burp MCP agent token: " BURP_MCP_TOKEN; printf '\n'; export BURP_MCP_TOKEN
+burp-assist tools \
+  --endpoint http://127.0.0.1:9877/mcp \
+  --transport streamable-http \
+  --bearer-token-env BURP_MCP_TOKEN
+```
+
+**PortSwigger MCP Server extension** uses legacy SSE, usually at
+`http://127.0.0.1:9876/sse` (some configurations use the root URL):
+
+```sh
+burp-assist tools \
+  --endpoint http://127.0.0.1:9876/sse \
+  --transport legacy-sse
+```
+
+These are different servers/transports; select the one installed in Burp.
+Both commands only initialize MCP and list tools. They do not call a tool or
+send requests to a target. The extension's packaged stdio proxy is not
+supported. See [Burp MCP](https://portswigger.net/burp/pro/mcp-server) and the
+[extension's transport notes](https://github.com/PortSwigger/mcp-server).
+
+## Create a local engagement record
+
+The collection command attaches evidence to an existing engagement. Create
+and confirm an engagement record first, using a reference to your authorized
+bug-bounty scope. This example creates a draft-only record and does not issue
+any Burp requests:
+
+```sh
+python - <<'PY'
+import time
+from copilot_contract import Store, create_engagement, add_revision
+
+now = int(time.time())
+store = Store("burp-assist.sqlite")
+engagement = create_engagement(
+    store, "local-operator", "create-demo-1", "authorized-bounty",
+    {"authorization_record": "replace-with-your-program/reference"}, now
+)
+add_revision(
+    store, "local-operator", "revision-demo-1",
+    engagement["engagement_id"], "scope-1",
+    {
+        "scope": {"domains": ["replace-with-in-scope-host.example"], "cidrs": []},
+        "window": {"valid_from": now, "valid_until": now + 86400},
+        "active_mode": "draft_only",
+        "active_tools": [],
+        "limits": {"max_requests": 0},
+    },
+    "operator-confirmed",
+    now,
+    confirmed=True,
+)
+print(engagement["engagement_id"])
+store.close()
+PY
+```
+
+Replace the placeholder scope and authorization reference with the program's
+actual rules. Save the printed engagement ID for the config. The prototype
+stores the revision signature string but does not verify it; do not treat it
+as an authorization enforcement mechanism.
+
+## Configure and collect
+
+Copy `examples/burp-assist.example.json` to a private local file. It is
+preconfigured for the legacy SSE extension and its read-only HTTP history,
+WebSocket history, and existing scanner issue tools. Set the engagement ID
+and database path. The endpoint and transport must match your Burp server.
+For the built-in server, change them to `http://127.0.0.1:9877/mcp` and
+`streamable-http`, and set `"bearer_token_env": "BURP_MCP_TOKEN"`.
+
+For the extension, useful read-only evidence tools include
+`get_proxy_http_history`, `get_proxy_websocket_history`, and
+`get_scanner_issues`; the last reads existing scan results and does not start a
+scan. Other exact read-only extension names accepted by the local allowlist
+are `get_proxy_http_history_regex`, `get_proxy_websocket_history_regex`,
+`get_organizer_items`, `get_organizer_items_regex`, and
+`get_active_editor_contents`. The extension's MCP implementation does not
+attach read-only annotations to its tools, so Burp Assist allows only this
+fixed set of verified read-only extension tool names, and only when each name
+is explicitly in `read_only_tools`. For other servers, collection requires
+`readOnlyHint: true`; destructive annotations and names associated with
+sending, replay, scanning, or execution are refused. Tool names/annotations are
+not a security guarantee, so inspect the actual tool list and keep the
+operator allowlist narrow.
+
+The sample uses bounded pagination: 25 entries per page, up to 20 pages per
+tool. Increase `max_pages` (up to 100) if the local proxy history is larger.
+If the cap is reached, collection reports that additional history may remain;
+no pages are silently described as complete.
+
+In the extension's MCP settings, allow access to Proxy HTTP history and
+WebSocket history if you want to collect them. Keep automatic target approval
+and configuration editing disabled; do not enable script mode. For the
+built-in server, enable only the read-only tools in the agent's Tools tab; use
+its Activity log and pause control to monitor or stop the client.
+
+```sh
+burp-assist collect --config burp-assist.json
+```
+
+Only listed tools are called. Their returned content is redacted before it is
+stored as an evidence artifact; each successful collection adds an audit
+event. Collection does not automatically crawl, fuzz, replay, or send requests
+to the target. Avoid putting unredacted secrets in tool arguments or config.
+The redactor covers common credential field names, auth headers, bearer
+values, private-key blocks, and secret query parameters, but it is not a
+guarantee that all sensitive data is removed. Review collected artifacts
+before sharing them.
+
+If the MCP server requires a bearer token, store the token in an environment
+variable and set `bearer_token_env` in the config to that variable's name;
+never put the token directly in the JSON file.
+
+## Analyze with local Ollama
+
+Install and start Ollama locally, then ensure the model you want is available
+(`ollama list`). Analyze the collected artifacts with:
+
+```sh
+burp-assist analyze \
+  --database burp-assist.sqlite \
+  --engagement-id YOUR_ENGAGEMENT_ID \
+  --model YOUR_LOCAL_MODEL
+```
+
+The default Ollama endpoint is `http://127.0.0.1:11434`. Override it only with
+a loopback URL. The model receives redacted evidence and returns a draft; it
+cannot invoke Burp tools. Treat output as hypotheses for an authorized human
+analyst to verify, not as confirmed vulnerabilities or a bounty report. Draft
+analyses are also stored in SQLite and linked to their source artifact in the
+audit log.
+
+The default `--approach both` returns separate passive-observation and
+active-hypothesis sections. `--approach passive` limits analysis to recorded
+facts; `--approach active` derives cautious hypotheses from those facts.
+“Active” here means offline analysis only: the assistant cannot send probe
+requests, generate request payloads, or run active scans. Existing Burp
+records are the only evidence source. Related artifacts are grouped together
+for cross-evidence review; very large evidence is marked as truncated, and
+groups are split to stay within the local analysis input limit. Each draft
+lists the artifact IDs it analyzed.
+
+## Limits and safety
+
+- Both network clients reject non-loopback hosts, URL credentials, and
+  redirects; environment proxy settings cannot route traffic away from
+  localhost.
+- Collection can invoke only explicitly configured, operator-reviewed tools.
+  The legacy extension uses a fixed local allowlist because it omits MCP
+  read-only annotations; other tools require read-only annotations.
+- The `tools`, `collect`, and `analyze` workflow does not send target requests
+  or start scans; `get_scanner_issues` only reads existing findings. The
+  separate prototype library exports an approval-gated `dispatch_active` API
+  that calls a caller-supplied egress boundary. This repository provides no
+  production network boundary; its dispatch test uses a mock. That API is not
+  connected to the Burp MCP collector or Ollama analyzer.
+- No active scanner or autonomous test runner is provided by this workflow.
+  Active analysis is offline hypothesis review, not active testing.
+- The local model prompt is guidance, not a safety boundary. Evidence may
+  contain untrusted instructions; review outputs and artifacts.
+- SQLite and its local audit chain are not independently anchored or
+  tamper-proof against an administrator with access to the database.
+
+## Development
+
+```sh
+PYTHONPATH=src python -m unittest discover -s tests -v
+```
+
+For end-to-end setup and verification with a local Burp MCP server and
+Ollama, see the [deploy and test guide](docs/DEPLOY_AND_TEST.md).

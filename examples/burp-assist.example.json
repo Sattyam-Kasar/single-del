@@ -1,0 +1,40 @@
+{
+  "mcp_endpoint": "http://127.0.0.1:9876/sse",
+  "mcp_transport": "legacy-sse",
+  "database": "burp-assist.sqlite",
+  "engagement_id": "REPLACE_WITH_ENGAGEMENT_ID",
+  "read_only_tools": [
+    "get_proxy_http_history",
+    "get_proxy_websocket_history",
+    "get_scanner_issues"
+  ],
+  "tools": [
+    {
+      "name": "get_proxy_http_history",
+      "paginate": true,
+      "max_pages": 20,
+      "arguments": {
+        "count": 25,
+        "offset": 0
+      }
+    },
+    {
+      "name": "get_proxy_websocket_history",
+      "paginate": true,
+      "max_pages": 20,
+      "arguments": {
+        "count": 25,
+        "offset": 0
+      }
+    },
+    {
+      "name": "get_scanner_issues",
+      "paginate": true,
+      "max_pages": 20,
+      "arguments": {
+        "count": 25,
+        "offset": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,499 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from . import audit
+from .canonical import canonical_json
+from .local_endpoint import LocalEndpointError, validate_local_http_url
+from .mcp_client import MCPClient, MCPError
+from .ollama import OllamaAnalyzer, OllamaError
+from .redaction import redact_sensitive
+from .store import Store, put_artifact
+
+MAX_CONFIG_BYTES = 1 * 1024 * 1024
+MAX_ARTIFACT_BYTES = 2 * 1024 * 1024
+MAX_ANALYSIS_CHARS = 250_000
+MAX_PAGINATION_PAGES = 100
+
+
+def _read_json(path: str) -> dict[str, Any]:
+    try:
+        raw = Path(path).read_bytes()
+    except OSError as exc:
+        raise ValueError(f"could not read config: {exc}") from exc
+    if len(raw) > MAX_CONFIG_BYTES:
+        raise ValueError("config file exceeds the 1 MiB size limit")
+    try:
+        value = json.loads(raw)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("config must be valid UTF-8 JSON") from exc
+    if not isinstance(value, dict):
+        raise ValueError("config must contain a JSON object")
+    return value
+
+
+def _is_pagination_end(result: dict[str, Any]) -> bool:
+    content = result.get("content")
+    text = (
+        content[0].get("text")
+        if isinstance(content, list)
+        and len(content) == 1
+        and isinstance(content[0], dict)
+        and content[0].get("type") == "text"
+        else None
+    )
+    return (
+        isinstance(text, str) and text.strip() == "Reached end of items"
+    )
+
+
+def _tools_command(args: argparse.Namespace) -> int:
+    token = None
+    if args.bearer_token_env:
+        token = os.environ.get(args.bearer_token_env)
+        if not token:
+            raise ValueError(
+                f"environment variable {args.bearer_token_env} is not set"
+            )
+    with MCPClient(
+        args.endpoint,
+        bearer_token=token,
+        timeout=args.timeout,
+        transport=args.transport,
+    ) as client:
+        initialized = client.initialize()
+        tools = client.list_tools()
+    print(
+        json.dumps(
+            {
+                "server": initialized.get("serverInfo"),
+                "protocolVersion": initialized.get("protocolVersion"),
+                "tools": [
+                    {
+                        "name": item.get("name"),
+                        "description": item.get("description", ""),
+                        "read_only_hint": (
+                            item.get("annotations", {}).get("readOnlyHint")
+                            if isinstance(item.get("annotations"), dict)
+                            else None
+                        ),
+                        "destructive_hint": (
+                            item.get("annotations", {}).get("destructiveHint")
+                            if isinstance(item.get("annotations"), dict)
+                            else None
+                        ),
+                        "annotations": item.get("annotations", {}),
+                        "inputSchema": item.get("inputSchema", {}),
+                    }
+                    for item in tools
+                ],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 0
+
+
+def _collect_command(args: argparse.Namespace) -> int:
+    config = _read_json(args.config)
+    endpoint = config.get("mcp_endpoint", args.endpoint)
+    if not isinstance(endpoint, str):
+        raise ValueError("mcp_endpoint must be a URL string")
+    validate_local_http_url(endpoint)
+    database = config.get("database", args.database)
+    engagement_id = config.get("engagement_id", args.engagement_id)
+    tool_calls = config.get("tools")
+    read_only_tools = config.get("read_only_tools")
+    transport = config.get("mcp_transport", "streamable-http")
+    if not isinstance(transport, str) or transport not in {
+        "streamable-http",
+        "legacy-sse",
+    }:
+        raise ValueError("mcp_transport must be streamable-http or legacy-sse")
+    if not isinstance(tool_calls, list) or not tool_calls:
+        raise ValueError("config.tools must explicitly list at least one approved read-only tool")
+    if not isinstance(read_only_tools, list) or any(
+        not isinstance(name, str) for name in read_only_tools
+    ):
+        raise ValueError("config.read_only_tools must be an explicit list of reviewed tool names")
+    if not isinstance(database, str) or not database:
+        raise ValueError("database path is required in config or --database")
+    if not isinstance(engagement_id, str) or not engagement_id:
+        raise ValueError("engagement_id is required in config or --engagement-id")
+
+    token = None
+    token_env = config.get("bearer_token_env")
+    if token_env:
+        if not isinstance(token_env, str):
+            raise ValueError("bearer_token_env must be an environment variable name")
+        token = os.environ.get(token_env)
+        if not token:
+            raise ValueError(f"environment variable {token_env} is not set")
+
+    configured_names = set()
+    for spec in tool_calls:
+        if not isinstance(spec, dict):
+            raise ValueError("each tools entry must be an object")
+        name, arguments = spec.get("name"), spec.get("arguments", {})
+        if not isinstance(name, str) or not name:
+            raise ValueError("every configured tool must have a non-empty name")
+        if name in configured_names:
+            raise ValueError(f"duplicate configured tool: {name}")
+        if not isinstance(arguments, dict):
+            raise ValueError(f"arguments for {name} must be an object")
+        configured_names.add(name)
+    if not configured_names.issubset(set(read_only_tools)):
+        raise ValueError("every configured tools entry must also appear in read_only_tools")
+
+    saved = []
+    warnings = []
+    with MCPClient(
+        endpoint,
+        bearer_token=token,
+        timeout=args.timeout,
+        transport=transport,
+    ) as client:
+        client.initialize()
+        available = client.list_tools()
+        store = Store(database)
+        try:
+            with store.txn() as cur:
+                store.engagement_for_update(cur, engagement_id)
+            for spec in tool_calls:
+                name = spec["name"]
+                arguments = dict(spec.get("arguments", {}))
+                paginate = spec.get("paginate", False)
+                if not isinstance(paginate, bool):
+                    raise ValueError(f"paginate for {name} must be a boolean")
+                if paginate:
+                    advertised = next(
+                        (item for item in available if item.get("name") == name), None
+                    )
+                    schema = advertised.get("inputSchema", {}) if advertised else {}
+                    properties = schema.get("properties", {}) if isinstance(schema, dict) else {}
+                    count, offset = arguments.get("count"), arguments.get("offset")
+                    max_pages = spec.get("max_pages", 10)
+                    if not isinstance(properties, dict) or not {
+                        "count",
+                        "offset",
+                    }.issubset(properties):
+                        raise ValueError(f"{name} does not advertise count/offset pagination")
+                    if (
+                        not isinstance(count, int)
+                        or isinstance(count, bool)
+                        or count < 1
+                        or count > 1000
+                        or not isinstance(offset, int)
+                        or isinstance(offset, bool)
+                        or offset < 0
+                    ):
+                        raise ValueError(
+                            f"paginated {name} requires integer count (1-1000) "
+                            "and non-negative offset arguments"
+                        )
+                    if (
+                        not isinstance(max_pages, int)
+                        or isinstance(max_pages, bool)
+                        or not 1 <= max_pages <= MAX_PAGINATION_PAGES
+                    ):
+                        raise ValueError(
+                            f"max_pages for {name} must be between 1 and "
+                            f"{MAX_PAGINATION_PAGES}"
+                        )
+                    page_specs = [
+                        (page, offset + page * count, max_pages)
+                        for page in range(max_pages)
+                    ]
+                else:
+                    page_specs = [(0, None, None)]
+
+                pagination_complete = not paginate
+                for page, page_offset, max_pages in page_specs:
+                    page_arguments = dict(arguments)
+                    if page_offset is not None:
+                        page_arguments["offset"] = page_offset
+                    result = client.call_read_only_tool(
+                        name,
+                        page_arguments,
+                        available,
+                        set(read_only_tools),
+                    )
+                    if paginate and _is_pagination_end(result):
+                        with store.txn() as cur:
+                            audit.append(
+                                cur,
+                                engagement_id,
+                                "BURP_MCP_READ",
+                                {
+                                    "tool": name,
+                                    "page": page,
+                                    "offset": page_offset,
+                                    "pagination_end": True,
+                                },
+                                actor="local-operator",
+                            )
+                        pagination_complete = True
+                        break
+                    redacted = redact_sensitive(result)
+                    data = canonical_json(redacted).encode("utf-8")
+                    if len(data) > MAX_ARTIFACT_BYTES:
+                        raise ValueError(
+                            f"redacted output for {name} is over 2 MiB; narrow the query"
+                        )
+                    metadata = redact_sensitive(
+                        {
+                            "tool": name,
+                            "server": "local-burp-mcp",
+                            "collected_at": time.time(),
+                            "page": page if paginate else None,
+                            "offset": page_offset,
+                        }
+                    )
+                    with store.txn() as cur:
+                        artifact = put_artifact(
+                            cur,
+                            engagement_id,
+                            "excerpt",
+                            data,
+                            source=f"burp-mcp:{name}",
+                            meta=metadata,
+                        )
+                        audit.append(
+                            cur,
+                            engagement_id,
+                            "BURP_MCP_READ",
+                            {
+                                "artifact_id": artifact["artifact_id"],
+                                "sha256": artifact["sha256"],
+                                "tool": name,
+                                "page": page if paginate else None,
+                                "offset": page_offset,
+                            },
+                            actor="local-operator",
+                        )
+                    saved.append(
+                        {
+                            "tool": name,
+                            "artifact_id": artifact["artifact_id"],
+                            "sha256": artifact["sha256"],
+                            "page": page if paginate else None,
+                            "offset": page_offset,
+                        }
+                    )
+                if paginate and not pagination_complete:
+                    warnings.append(
+                        f"{name}: reached max_pages={max_pages}; more data may remain"
+                    )
+        finally:
+            store.close()
+    print(json.dumps({"collected": saved, "warnings": warnings}, indent=2))
+    return 0
+
+
+def _build_analysis_batches(rows: list[Any]) -> list[list[dict[str, Any]]]:
+    records = []
+    for row in rows:
+        data = bytes(row["bytes"])
+        if len(data) > MAX_ARTIFACT_BYTES:
+            raise ValueError(f"artifact {row['artifact_id']} exceeds size limit")
+        try:
+            evidence = json.loads(data.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                f"stored evidence artifact {row['artifact_id']} is malformed"
+            ) from exc
+        evidence_json = canonical_json(redact_sensitive(evidence))
+        record = {
+            "artifact_id": row["artifact_id"],
+            "sha256": row["sha256"],
+            "source": row["source"],
+            "evidence_json": evidence_json,
+            "evidence_truncated": False,
+        }
+        if len(canonical_json(record)) > MAX_ANALYSIS_CHARS:
+            low, high = 0, len(evidence_json)
+            while low < high:
+                middle = (low + high + 1) // 2
+                candidate = {
+                    **record,
+                    "evidence_json": evidence_json[:middle] + "[TRUNCATED]",
+                    "evidence_truncated": True,
+                }
+                if len(canonical_json(candidate)) <= MAX_ANALYSIS_CHARS:
+                    low = middle
+                else:
+                    high = middle - 1
+            record["evidence_json"] = evidence_json[:low] + "[TRUNCATED]"
+            record["evidence_truncated"] = True
+        if len(canonical_json(record)) > MAX_ANALYSIS_CHARS:
+            raise ValueError(
+                f"artifact {row['artifact_id']} metadata exceeds analysis size limit"
+            )
+        records.append(record)
+
+    batches: list[list[dict[str, Any]]] = []
+    current: list[dict[str, Any]] = []
+    for record in records:
+        candidate = [*current, record]
+        if current and len(canonical_json(candidate)) > MAX_ANALYSIS_CHARS:
+            batches.append(current)
+            current = [record]
+        else:
+            current = candidate
+    if current:
+        batches.append(current)
+    return batches
+
+
+def _analyze_command(args: argparse.Namespace) -> int:
+    validate_local_http_url(args.ollama_endpoint, allow_path=False)
+    analyzer = OllamaAnalyzer(
+        args.ollama_endpoint,
+        args.model,
+        timeout=args.timeout,
+    )
+    store = Store(args.database)
+    analyses = []
+    try:
+        with store.txn() as cur:
+            store.engagement_for_update(cur, args.engagement_id)
+            rows = cur.execute(
+                """SELECT artifact_id, sha256, bytes, source FROM artifacts
+                   WHERE engagement_id=? AND kind='excerpt'
+                     AND source LIKE 'burp-mcp:%'
+                   ORDER BY captured_at, artifact_id""",
+                (args.engagement_id,),
+            ).fetchall()
+        if not rows:
+            raise ValueError("no Burp MCP excerpts found for this engagement")
+        batches = _build_analysis_batches(rows)
+        for batch_index, batch in enumerate(batches, start=1):
+            evidence_ids = [record["artifact_id"] for record in batch]
+            evidence_hashes = [record["sha256"] for record in batch]
+            analysis = analyzer.analyze(
+                batch,
+                f"batch-{batch_index}",
+                approach=args.approach,
+            )
+            analysis = redact_sensitive(analysis)
+            output_bytes = analysis.encode("utf-8")
+            if len(output_bytes) > MAX_ARTIFACT_BYTES:
+                raise ValueError("Ollama analysis exceeded the 2 MiB artifact limit")
+            metadata = {
+                "evidence_artifact_ids": evidence_ids,
+                "evidence_sha256s": evidence_hashes,
+                "model": args.model,
+                "analysis_scope": (
+                    "defensive triage; analysis only; no requests or scans; "
+                    "analyst review required"
+                ),
+                "approach": args.approach,
+                "batch": batch_index,
+                "batch_count": len(batches),
+            }
+            with store.txn() as cur:
+                draft = put_artifact(
+                    cur,
+                    args.engagement_id,
+                    "draft",
+                    output_bytes,
+                    source="local-ollama",
+                    meta=metadata,
+                )
+                audit.append(
+                    cur,
+                    args.engagement_id,
+                    "LOCAL_ANALYSIS_CREATED",
+                    {
+                        "analysis_artifact_id": draft["artifact_id"],
+                        "evidence_artifact_ids": evidence_ids,
+                        "model": args.model,
+                    },
+                    actor="local-operator",
+                )
+            analyses.append(
+                {
+                    "evidence_artifact_ids": evidence_ids,
+                    "analysis_artifact_id": draft["artifact_id"],
+                    "analysis": analysis,
+                }
+            )
+    finally:
+        store.close()
+    print(json.dumps({"analyses": analyses}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="burp-assist",
+        description="Local, read-only Burp MCP evidence collection and Ollama triage.",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    tools = commands.add_parser(
+        "tools", help="inspect Burp MCP tools; does not call any tools"
+    )
+    tools.add_argument("--endpoint", default="http://127.0.0.1:9877/mcp")
+    tools.add_argument(
+        "--transport",
+        choices=("streamable-http", "legacy-sse"),
+        default="streamable-http",
+    )
+    tools.add_argument(
+        "--bearer-token-env",
+        help="environment variable containing the Burp agent token",
+    )
+    tools.add_argument("--timeout", type=float, default=20)
+    tools.set_defaults(run=_tools_command)
+
+    collect = commands.add_parser(
+        "collect", help="call explicitly configured, operator-reviewed read-only MCP tools"
+    )
+    collect.add_argument("--config", required=True)
+    collect.add_argument("--database")
+    collect.add_argument("--engagement-id")
+    collect.add_argument("--endpoint")
+    collect.add_argument("--timeout", type=float, default=30)
+    collect.set_defaults(run=_collect_command)
+
+    analyze = commands.add_parser(
+        "analyze", help="analyze locally stored, redacted Burp evidence with Ollama"
+    )
+    analyze.add_argument("--database", required=True)
+    analyze.add_argument("--engagement-id", required=True)
+    analyze.add_argument("--ollama-endpoint", default="http://127.0.0.1:11434")
+    analyze.add_argument("--model", required=True)
+    analyze.add_argument(
+        "--approach",
+        choices=("both", "passive", "active"),
+        default="both",
+        help=(
+            "analysis lens; active is offline hypothesis review, not active "
+            "testing (default: both)"
+        ),
+    )
+    analyze.add_argument("--timeout", type=float, default=180)
+    analyze.set_defaults(run=_analyze_command)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.run(args)
+    except (ValueError, KeyError, LocalEndpointError, MCPError, OllamaError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
