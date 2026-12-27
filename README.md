@@ -21,7 +21,9 @@ Python environment, installs Burp Assist, asks which Burp MCP transport to
 use, securely prompts for the built-in server token, then launches the guided
 setup. The transport choices are briefly described in the prompt; Ctrl+C
 cancels cleanly, and the token is not saved. Use `py deploy.py` instead of
-`python deploy.py` on Windows.
+`python deploy.py` on Windows. Rerunning the command reuses `.venv`; if the
+config already exists, it shows the existing collect/analyze commands without
+reconfiguring or overwriting anything.
 
 The wizard lists supported read-only history/finding tools and asks which to
 configure, plus an engagement label, authorization reference, and in-scope

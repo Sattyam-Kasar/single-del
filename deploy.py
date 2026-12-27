@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import getpass
+import json
 import os
 import subprocess
 import sys
@@ -23,27 +24,75 @@ def main() -> int:
         return 2
 
     environment = ROOT / ".venv"
-    if not environment.exists():
+    if environment.exists():
+        print(_paint("> Reusing the local .venv...", "36"))
+    else:
         print(_paint("Burp Assist", "38;5;208;1"))
         print(_paint("> Creating the local .venv...", "36"))
         venv.EnvBuilder(with_pip=True).create(environment)
     python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
-    print(_paint("> Installing from pyproject.toml...", "36"))
-    subprocess.run(
-        [
-            str(python),
-            "-m",
-            "pip",
-            "install",
-            "--quiet",
-            "--disable-pip-version-check",
-            "-e",
-            str(ROOT),
-        ],
+    installed = subprocess.run(
+        [str(python), "-m", "pip", "show", "copilot-contract"],
         cwd=ROOT,
-        check=True,
-    )
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    ).returncode == 0
+    if installed:
+        print(_paint("> Burp Assist is already installed in .venv.", "32"))
+    else:
+        print(_paint("> Installing from pyproject.toml...", "36"))
+        subprocess.run(
+            [
+                str(python),
+                "-m",
+                "pip",
+                "install",
+                "--quiet",
+                "--disable-pip-version-check",
+                "-e",
+                str(ROOT),
+            ],
+            cwd=ROOT,
+            check=True,
+        )
+
+    config_path = ROOT / "burp-assist.json"
+    if config_path.exists():
+        try:
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(
+                f"Existing config could not be read: {exc}. "
+                "It was left untouched.",
+                file=sys.stderr,
+            )
+            return 2
+        database = config.get("database") if isinstance(config, dict) else None
+        engagement_id = (
+            config.get("engagement_id") if isinstance(config, dict) else None
+        )
+        if not isinstance(database, str) or not isinstance(engagement_id, str):
+            print(
+                "Existing config is missing its database or engagement ID. "
+                "It was left untouched.",
+                file=sys.stderr,
+            )
+            return 2
+        print(_paint("\nExisting Burp Assist setup found; leaving it unchanged.", "32;1"))
+        print(f"Collect: burp-assist collect --config {config_path.name}")
+        print(
+            "Analyze: burp-assist analyze "
+            f"--database {database} --engagement-id {engagement_id} "
+            "--model YOUR_LOCAL_MODEL"
+        )
+        print("To make a separate setup, use `burp-assist setup --config NEW.json`.")
+        if os.name == "nt":
+            print(r"Activate the environment: .venv\Scripts\Activate.ps1")
+        else:
+            print("Activate the environment: source .venv/bin/activate")
+        return 0
 
     print(f"\n{_paint('Choose your local Burp connection', '38;5;208;1')}")
     print(_paint("1. Built-in Burp Professional MCP", "1"))
@@ -72,7 +121,11 @@ def main() -> int:
         )
         if not token:
             print(
-                _paint("A Burp MCP token is required for the built-in server.", "31"),
+                _paint(
+                    "No token entered; setup was not started. "
+                    "Rerun deploy.py when the token is ready.",
+                    "31",
+                ),
                 file=sys.stderr,
             )
             return 2

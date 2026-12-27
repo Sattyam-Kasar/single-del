@@ -21,7 +21,8 @@ tests.
    reference and in-scope domain(s). Setup writes `burp-assist.json` and
    `burp-assist.sqlite` (both are git-ignored); it does not collect Burp data
    or send traffic. The transport menu explains each choice; Ctrl+C cancels
-   cleanly without saving the token.
+   cleanly without saving the token. Rerunning the bootstrap reuses `.venv`
+   and reports existing setup commands rather than overwriting config.
 3. Activate the created `.venv` (`source .venv/bin/activate`, or
    `.venv\Scripts\Activate.ps1` in PowerShell). With Ollama installed and
    running with a model available, collect and analyze:

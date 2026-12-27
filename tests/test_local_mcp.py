@@ -9,6 +9,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import deploy
@@ -426,14 +427,58 @@ class LocalMCPTests(unittest.TestCase):
                                 self.assertEqual(deploy.main(), 0)
 
             calls = [call.args[0] for call in run.call_args_list]
-            self.assertIn("pip", calls[0])
-            self.assertIn("setup", calls[1])
-            self.assertIn("streamable-http", calls[1])
-            self.assertNotIn("temporary-secret", " ".join(calls[1]))
+            self.assertEqual(calls[0][2:4], ["pip", "show"])
+            self.assertIn("install", calls[1])
+            self.assertIn("setup", calls[2])
+            self.assertIn("streamable-http", calls[2])
+            self.assertNotIn("temporary-secret", " ".join(calls[2]))
             self.assertEqual(
-                run.call_args_list[1].kwargs["env"]["BURP_MCP_TOKEN"],
+                run.call_args_list[2].kwargs["env"]["BURP_MCP_TOKEN"],
                 "temporary-secret",
             )
+
+    def test_deploy_rerun_detects_existing_setup_without_prompts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".venv").mkdir()
+            (root / "burp-assist.json").write_text(
+                json.dumps(
+                    {"database": "burp-assist.sqlite", "engagement_id": "engagement-1"}
+                ),
+                encoding="utf-8",
+            )
+            with patch.object(deploy, "ROOT", root):
+                with patch.object(
+                    deploy.subprocess,
+                    "run",
+                    return_value=SimpleNamespace(returncode=0),
+                ) as run:
+                    with patch("builtins.input") as prompt:
+                        output = io.StringIO()
+                        with contextlib.redirect_stdout(output):
+                            self.assertEqual(deploy.main(), 0)
+            self.assertEqual(run.call_count, 1)
+            prompt.assert_not_called()
+            self.assertIn("Existing Burp Assist setup found", output.getvalue())
+
+    def test_empty_burp_token_stops_before_mcp_setup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".venv").mkdir()
+            with patch.object(deploy, "ROOT", root):
+                with patch.object(
+                    deploy.subprocess,
+                    "run",
+                    return_value=SimpleNamespace(returncode=0),
+                ) as run:
+                    with patch("builtins.input", return_value="1"):
+                        with patch.object(deploy.getpass, "getpass", return_value=""):
+                            error = io.StringIO()
+                            with contextlib.redirect_stdout(io.StringIO()):
+                                with contextlib.redirect_stderr(error):
+                                    self.assertEqual(deploy.main(), 2)
+            self.assertEqual(run.call_count, 1)
+            self.assertIn("setup was not started", error.getvalue())
 
     def test_ctrl_c_exits_cleanly_during_token_prompt(self):
         with patch("copilot_contract.cli.sys.stdin.isatty", return_value=True):
