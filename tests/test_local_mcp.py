@@ -435,6 +435,26 @@ class LocalMCPTests(unittest.TestCase):
                 "temporary-secret",
             )
 
+    def test_ctrl_c_exits_cleanly_during_token_prompt(self):
+        with patch("copilot_contract.cli.sys.stdin.isatty", return_value=True):
+            with patch(
+                "copilot_contract.cli.getpass.getpass", side_effect=KeyboardInterrupt
+            ):
+                error = io.StringIO()
+                with contextlib.redirect_stderr(error):
+                    self.assertEqual(
+                        main(["tools", "--bearer-token-env", "BURP_ASSIST_TEST_TOKEN"]),
+                        130,
+                    )
+        self.assertIn("Cancelled", error.getvalue())
+
+    def test_deploy_ctrl_c_returns_cancel_status(self):
+        error = io.StringIO()
+        with patch.object(deploy, "main", side_effect=KeyboardInterrupt):
+            with contextlib.redirect_stderr(error):
+                self.assertEqual(deploy.run(), 130)
+        self.assertIn("Cancelled", error.getvalue())
+
     def test_collection_paginates_bounded_history_and_audits_end_marker(self):
         _LegacySSEHandler.events = queue.Queue()
         _LegacySSEHandler.requests = []

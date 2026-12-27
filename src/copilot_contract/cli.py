@@ -33,6 +33,12 @@ _EVIDENCE_TERMS = (
 )
 
 
+def _paint(text: str, color: str) -> str:
+    if not sys.stdout.isatty() or "NO_COLOR" in os.environ:
+        return text
+    return f"\033[{color}m{text}\033[0m"
+
+
 def _read_json(path: str) -> dict[str, Any]:
     try:
         raw = Path(path).read_bytes()
@@ -187,10 +193,12 @@ def _setup_command(args: argparse.Namespace) -> int:
             "'burp-assist tools' to inspect the Burp MCP server"
         )
 
-    print("Read-only evidence tools found:")
+    print(_paint("Read-only evidence tools found", "38;5;208;1"))
     for index, spec in enumerate(candidates, start=1):
-        print(f"  {index}. {spec['name']}")
-    choice = input("Select numbers separated by commas, or Enter for all: ").strip()
+        print(_paint(f"  {index}. {spec['name']}", "36"))
+    choice = input(
+        _paint("Select numbers separated by commas, or Enter for all: ", "1")
+    ).strip()
     if choice:
         try:
             selected_indexes = {
@@ -209,15 +217,19 @@ def _setup_command(args: argparse.Namespace) -> int:
     else:
         selected = candidates
 
-    label = input("Engagement label: ").strip()
+    label = input(_paint("Engagement label: ", "1")).strip()
     if not label:
         raise ValueError("engagement label is required")
-    auth_ref = input("Authorization reference (program URL or ticket): ").strip()
+    auth_ref = input(
+        _paint("Authorization reference (program URL or ticket): ", "1")
+    ).strip()
     if not auth_ref:
         raise ValueError("authorization reference is required")
     domains = [
         domain.strip()
-        for domain in input("In-scope domains (comma-separated): ").split(",")
+        for domain in input(
+            _paint("In-scope domains (comma-separated): ", "1")
+        ).split(",")
         if domain.strip()
     ]
     if not domains:
@@ -696,6 +708,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.run(args)
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled by user or input closed.", file=sys.stderr)
+        return 130
     except (ValueError, KeyError, LocalEndpointError, MCPError, OllamaError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

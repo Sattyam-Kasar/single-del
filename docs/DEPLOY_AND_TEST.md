@@ -20,7 +20,8 @@ tests.
    the prompts to select read-only tools and enter your authorization
    reference and in-scope domain(s). Setup writes `burp-assist.json` and
    `burp-assist.sqlite` (both are git-ignored); it does not collect Burp data
-   or send traffic.
+   or send traffic. The transport menu explains each choice; Ctrl+C cancels
+   cleanly without saving the token.
 3. Activate the created `.venv` (`source .venv/bin/activate`, or
    `.venv\Scripts\Activate.ps1` in PowerShell). With Ollama installed and
    running with a model available, collect and analyze:

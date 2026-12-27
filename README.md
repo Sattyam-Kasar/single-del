@@ -19,7 +19,9 @@ git clone https://github.com/Sattyam-Kasar/single-del.git && cd single-del && py
 Start the Burp MCP server on loopback first. The bootstrap creates a local
 Python environment, installs Burp Assist, asks which Burp MCP transport to
 use, securely prompts for the built-in server token, then launches the guided
-setup. Use `py deploy.py` instead of `python deploy.py` on Windows.
+setup. The transport choices are briefly described in the prompt; Ctrl+C
+cancels cleanly, and the token is not saved. Use `py deploy.py` instead of
+`python deploy.py` on Windows.
 
 The wizard lists supported read-only history/finding tools and asks which to
 configure, plus an engagement label, authorization reference, and in-scope
