@@ -10,8 +10,9 @@ from typing import Any
 
 from . import audit
 from .canonical import canonical_json
+from .control import add_revision, create_engagement
 from .local_endpoint import LocalEndpointError, validate_local_http_url
-from .mcp_client import MCPClient, MCPError
+from .mcp_client import MCPClient, MCPError, is_read_only_tool
 from .ollama import OllamaAnalyzer, OllamaError
 from .redaction import redact_sensitive
 from .store import Store, put_artifact
@@ -20,6 +21,15 @@ MAX_CONFIG_BYTES = 1 * 1024 * 1024
 MAX_ARTIFACT_BYTES = 2 * 1024 * 1024
 MAX_ANALYSIS_CHARS = 250_000
 MAX_PAGINATION_PAGES = 100
+_EVIDENCE_TERMS = (
+    "history",
+    "websocket",
+    "organizer",
+    "scanner issue",
+    "scan issue",
+    "finding",
+    "active editor",
+)
 
 
 def _read_json(path: str) -> dict[str, Any]:
@@ -95,6 +105,177 @@ def _tools_command(args: argparse.Namespace) -> int:
                 ],
             },
             ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 0
+
+
+def _setup_command(args: argparse.Namespace) -> int:
+    config_path = Path(args.config)
+    if config_path.exists():
+        raise ValueError(f"{config_path} already exists; choose another config path")
+    endpoint = args.endpoint or (
+        "http://127.0.0.1:9876/sse"
+        if args.transport == "legacy-sse"
+        else "http://127.0.0.1:9877/mcp"
+    )
+    validate_local_http_url(endpoint)
+    token = None
+    if args.bearer_token_env:
+        token = os.environ.get(args.bearer_token_env)
+        if not token:
+            raise ValueError(
+                f"environment variable {args.bearer_token_env} is not set"
+            )
+
+    with MCPClient(
+        endpoint,
+        bearer_token=token,
+        timeout=args.timeout,
+        transport=args.transport,
+    ) as client:
+        client.initialize()
+        available = client.list_tools()
+
+    candidates = []
+    for tool in available:
+        name = tool.get("name")
+        description = tool.get("description", "")
+        if not isinstance(name, str) or not isinstance(description, str):
+            continue
+        verb = name.lower().replace(".", "_").replace("-", "_").split("_", 1)[0]
+        if verb not in {"get", "list", "read", "search", "inspect"}:
+            continue
+        searchable = f"{name.replace('_', ' ')} {description}".lower()
+        if not any(term in searchable for term in _EVIDENCE_TERMS):
+            continue
+        if not is_read_only_tool(tool, {name}):
+            continue
+        schema = tool.get("inputSchema", {})
+        properties = schema.get("properties", {}) if isinstance(schema, dict) else {}
+        required = schema.get("required", []) if isinstance(schema, dict) else []
+        if not isinstance(properties, dict) or not isinstance(required, list):
+            continue
+        paginates = {"count", "offset"}.issubset(properties)
+        if any(
+            not isinstance(item, str)
+            or (item not in {"count", "offset"} or not paginates)
+            for item in required
+        ):
+            continue
+        spec: dict[str, Any] = {"name": name, "arguments": {}}
+        if paginates:
+            spec.update(
+                paginate=True,
+                max_pages=20,
+                arguments={"count": 25, "offset": 0},
+            )
+        candidates.append(spec)
+
+    if not candidates:
+        raise ValueError(
+            "no supported read-only evidence tools were found; run "
+            "'burp-assist tools' to inspect the Burp MCP server"
+        )
+
+    print("Read-only evidence tools found:")
+    for index, spec in enumerate(candidates, start=1):
+        print(f"  {index}. {spec['name']}")
+    choice = input("Select numbers separated by commas, or Enter for all: ").strip()
+    if choice:
+        try:
+            selected_indexes = {
+                int(part.strip()) for part in choice.split(",") if part.strip()
+            }
+        except ValueError as exc:
+            raise ValueError("tool selection must be comma-separated numbers") from exc
+        if not selected_indexes or any(
+            index < 1 or index > len(candidates) for index in selected_indexes
+        ):
+            raise ValueError("tool selection contains an unknown number")
+        selected = [
+            spec for index, spec in enumerate(candidates, start=1)
+            if index in selected_indexes
+        ]
+    else:
+        selected = candidates
+
+    label = input("Engagement label: ").strip()
+    if not label:
+        raise ValueError("engagement label is required")
+    auth_ref = input("Authorization reference (program URL or ticket): ").strip()
+    if not auth_ref:
+        raise ValueError("authorization reference is required")
+    domains = [
+        domain.strip()
+        for domain in input("In-scope domains (comma-separated): ").split(",")
+        if domain.strip()
+    ]
+    if not domains:
+        raise ValueError("enter at least one authorized in-scope domain")
+
+    now = time.time()
+    database = args.database
+    store = Store(database)
+    try:
+        engagement = create_engagement(
+            store,
+            "local-operator",
+            f"setup-{time.time_ns()}",
+            label,
+            {"authorization_record": auth_ref},
+            now,
+        )
+        engagement_id = engagement["engagement_id"]
+        add_revision(
+            store,
+            "local-operator",
+            f"setup-revision-{time.time_ns()}",
+            engagement_id,
+            "local-setup",
+            {
+                "scope": {"domains": domains, "cidrs": []},
+                "window": {"valid_from": now, "valid_until": now + 365 * 86400},
+                "active_mode": "draft_only",
+                "active_tools": [],
+                "limits": {"max_requests": 0},
+            },
+            "local-setup-not-verified",
+            now,
+            confirmed=True,
+        )
+    finally:
+        store.close()
+
+    config = {
+        "mcp_endpoint": endpoint,
+        "mcp_transport": args.transport,
+        "database": database,
+        "engagement_id": engagement_id,
+        "read_only_tools": [spec["name"] for spec in selected],
+        "tools": selected,
+    }
+    if args.bearer_token_env:
+        config["bearer_token_env"] = args.bearer_token_env
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    with config_path.open("x", encoding="utf-8") as file:
+        json.dump(config, file, indent=2)
+        file.write("\n")
+    print(
+        json.dumps(
+            {
+                "config": str(config_path),
+                "database": database,
+                "engagement_id": engagement_id,
+                "selected_tools": [spec["name"] for spec in selected],
+                "next": f"burp-assist collect --config {config_path}",
+                "analyze": (
+                    "burp-assist analyze "
+                    f"--database {database} --engagement-id {engagement_id} "
+                    "--model YOUR_LOCAL_MODEL"
+                ),
+            },
             indent=2,
         )
     )
@@ -453,6 +634,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     tools.add_argument("--timeout", type=float, default=20)
     tools.set_defaults(run=_tools_command)
+
+    setup = commands.add_parser(
+        "setup",
+        help="connect to local Burp and create a reviewed read-only config",
+    )
+    setup.add_argument(
+        "--endpoint",
+        help="local MCP endpoint (defaults to the standard port for the transport)",
+    )
+    setup.add_argument(
+        "--transport",
+        choices=("streamable-http", "legacy-sse"),
+        default="streamable-http",
+    )
+    setup.add_argument("--bearer-token-env")
+    setup.add_argument("--config", default="burp-assist.json")
+    setup.add_argument("--database", default="burp-assist.sqlite")
+    setup.add_argument("--timeout", type=float, default=20)
+    setup.set_defaults(run=_setup_command)
 
     collect = commands.add_parser(
         "collect", help="call explicitly configured, operator-reviewed read-only MCP tools"

@@ -8,6 +8,7 @@ import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
 
 from copilot_contract import Store, create_engagement
 from copilot_contract.cli import main
@@ -309,6 +310,91 @@ class LocalMCPTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
+
+    def test_setup_writes_only_reviewed_evidence_tools_and_draft_engagement(self):
+        class SetupClient:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return None
+
+            def initialize(self):
+                return {}
+
+            def list_tools(self):
+                return [
+                    {
+                        "name": "get_proxy_history",
+                        "description": "Read saved proxy history.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {"count": {}, "offset": {}},
+                            "required": ["count", "offset"],
+                        },
+                        "annotations": {"readOnlyHint": True},
+                    },
+                    {
+                        "name": "send_request",
+                        "description": "Send an HTTP request.",
+                        "inputSchema": {"type": "object"},
+                        "annotations": {"readOnlyHint": True},
+                    },
+                    {
+                        "name": "run_scan",
+                        "description": "Start a scan.",
+                        "inputSchema": {"type": "object"},
+                        "annotations": {"readOnlyHint": True},
+                    },
+                    {
+                        "name": "organizer_update_entry",
+                        "description": "Update an organizer entry from history.",
+                        "inputSchema": {"type": "object"},
+                        "annotations": {"readOnlyHint": True},
+                    },
+                ]
+
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = f"{directory}/burp-assist.json"
+            database = f"{directory}/burp-assist.sqlite"
+            with patch("copilot_contract.cli.MCPClient", return_value=SetupClient()):
+                with patch(
+                    "builtins.input",
+                    side_effect=["", "authorized-test", "program-123", "example.test"],
+                ):
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        self.assertEqual(
+                            main(
+                                [
+                                    "setup",
+                                    "--endpoint",
+                                    "http://127.0.0.1:9877/mcp",
+                                    "--config",
+                                    config_path,
+                                    "--database",
+                                    database,
+                                ]
+                            ),
+                            0,
+                        )
+
+            with open(config_path, encoding="utf-8") as file:
+                config = json.load(file)
+            self.assertEqual(
+                [tool["name"] for tool in config["tools"]], ["get_proxy_history"]
+            )
+            self.assertEqual(config["tools"][0]["arguments"], {"count": 25, "offset": 0})
+
+            store = Store(database)
+            try:
+                with store.txn() as cur:
+                    revision = store.current_revision(cur, config["engagement_id"])
+                self.assertEqual(revision["active_mode"], "draft_only")
+                self.assertEqual(revision["active_tools"], [])
+                self.assertEqual(revision["limits"]["max_requests"], 0)
+            finally:
+                store.close()
 
     def test_collection_paginates_bounded_history_and_audits_end_marker(self):
         _LegacySSEHandler.events = queue.Queue()

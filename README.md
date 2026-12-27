@@ -8,18 +8,53 @@ supported. Burp MCP and Ollama must be reachable on the same laptop through
 loopback addresses. There is no Tailnet, Colab connection, remote model call,
 request-sending tool, or autonomous scan in this workflow.
 
-## Install
+## Quick start
 
-Use Python 3.11 or newer from the repository root:
+Requires Python 3.11 or newer.
 
 ```sh
+git clone https://github.com/Sattyam-Kasar/single-del.git
+cd single-del
 python -m venv .venv
 . .venv/bin/activate
 python -m pip install -e .
 ```
 
-In Burp, start the MCP server and keep it bound to loopback. `tools` lists
-server tools and schemas; it does not invoke them.
+In Burp, start its MCP server on loopback. For the built-in server, create a
+Burp agent and export its token before setup:
+
+```sh
+read -rsp "Burp MCP agent token: " BURP_MCP_TOKEN; printf '\n'; export BURP_MCP_TOKEN
+burp-assist setup --transport streamable-http --bearer-token-env BURP_MCP_TOKEN
+```
+
+For the PortSwigger MCP Server extension, use:
+
+```sh
+burp-assist setup --transport legacy-sse
+```
+
+The guided setup picks the default local endpoint, lists supported read-only
+history/finding tools, and lets you choose which to configure. It asks for a
+label, authorization reference, and in-scope domain(s), then creates
+`burp-assist.json` and `burp-assist.sqlite`. It does not collect evidence or
+send requests. Keep Ollama running locally with a model installed, then run:
+
+```sh
+burp-assist collect --config burp-assist.json
+burp-assist analyze --database burp-assist.sqlite \
+  --engagement-id YOUR_ENGAGEMENT_ID --model YOUR_LOCAL_MODEL
+```
+
+Setup prints the engagement ID. If no supported tools appear, run
+`burp-assist tools` to inspect the Burp server. See the
+[deployment and testing guide](docs/DEPLOY_AND_TEST.md) for Windows
+activation, custom endpoints, and troubleshooting.
+
+## Manual setup reference
+
+`burp-assist tools` lists server tools and schemas without invoking them.
+Start the MCP server in Burp and keep it bound to loopback.
 
 **Built-in Burp Professional MCP** uses Streamable HTTP and the default
 `http://127.0.0.1:9877/mcp` endpoint. In Burp, create an agent and its token.
@@ -48,7 +83,7 @@ send requests to a target. The extension's packaged stdio proxy is not
 supported. See [Burp MCP](https://portswigger.net/burp/pro/mcp-server) and the
 [extension's transport notes](https://github.com/PortSwigger/mcp-server).
 
-## Create a local engagement record
+## Manual engagement record
 
 The collection command attaches evidence to an existing engagement. Create
 and confirm an engagement record first, using a reference to your authorized

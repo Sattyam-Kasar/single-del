@@ -5,18 +5,61 @@ Ollama instance. Burp Assist only collects explicitly configured read-only
 evidence. It does not send target requests, launch scans, or run autonomous
 tests.
 
+## Quick start
+
+1. Clone the project, create a Python environment, and install it:
+
+   ```sh
+   git clone https://github.com/Sattyam-Kasar/single-del.git
+   cd single-del
+   python -m venv .venv
+   . .venv/bin/activate
+   python -m pip install -e .
+   ```
+
+2. Start the Burp MCP server on loopback. Run one of:
+
+   ```sh
+   # Built-in Burp Professional MCP
+   read -rsp "Burp MCP agent token: " BURP_MCP_TOKEN; printf '\n'; export BURP_MCP_TOKEN
+   burp-assist setup --transport streamable-http --bearer-token-env BURP_MCP_TOKEN
+
+   # Or the PortSwigger MCP Server extension
+   burp-assist setup --transport legacy-sse
+   ```
+
+3. Follow the prompts to select read-only tools and enter your authorization
+   reference and in-scope domain(s). Setup writes `burp-assist.json` and
+   `burp-assist.sqlite` (both are git-ignored); it does not collect Burp data
+   or send traffic.
+4. With Ollama running and a model installed, collect and analyze:
+
+   ```sh
+   burp-assist collect --config burp-assist.json
+   burp-assist analyze --database burp-assist.sqlite \
+     --engagement-id YOUR_ENGAGEMENT_ID --model YOUR_LOCAL_MODEL
+   ```
+
+Setup prints the engagement ID and ready-to-copy collect/analyze commands.
+The default endpoints are
+`127.0.0.1:9877/mcp` for built-in MCP and `127.0.0.1:9876/sse` for the
+extension. Add `--endpoint URL` to `burp-assist setup` to override a default.
+On Windows, use `.venv\Scripts\Activate.ps1` to activate the environment; the
+project commands are otherwise the same.
+
 ## Requirements
 
 - Python 3.11 or later.
 - Burp Suite Professional with either its built-in MCP server or the
   PortSwigger MCP Server extension.
 - Ollama running on the same laptop, with a model already available locally.
-- An authorized engagement record and only in-scope Burp history.
+- An authorized engagement reference and only in-scope Burp history. The
+  setup wizard creates a local draft-only record for the supplied scope.
 
 Both network endpoints must use loopback addresses. The analyzer sends
 redacted evidence only to local Ollama; review it before sharing or exporting.
 
-## 1. Install the project
+## 1. Install the project manually
 
 From the repository root:
 
@@ -82,13 +125,13 @@ readers, and `get_active_editor_contents`. The exact names must still be
 explicitly configured. Keep automatic target approval, configuration editing,
 and Script mode disabled. Grant only the history access your review needs.
 
-## 3. Create an engagement record
+## 3. Create an engagement record manually (optional)
 
-Evidence is associated with an engagement ID in SQLite. Create a draft-only
-record for your authorized scope using the example in the
-[main README](../README.md#create-a-local-engagement-record). Replace its
-scope and authorization placeholders with the actual program details, then
-save the printed engagement ID. The example creates no Burp traffic.
+The quick-start `setup` command creates a draft-only engagement and prints its
+ID. If configuring manually instead, create the record using the example in
+the [main README](../README.md#manual-engagement-record). Replace its scope and
+authorization placeholders with the actual program details. This example
+creates no Burp traffic.
 
 The prototype stores a revision signature string but does not verify it; the
 engagement record is not an authorization enforcement system.
