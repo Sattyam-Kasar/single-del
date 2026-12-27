@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import sys
@@ -48,6 +49,21 @@ def _read_json(path: str) -> dict[str, Any]:
     return value
 
 
+def _read_bearer_token(environment_name: str) -> str:
+    token = os.environ.get(environment_name)
+    if token:
+        return token
+    if not sys.stdin.isatty():
+        raise ValueError(
+            f"environment variable {environment_name} is not set and "
+            "interactive input is unavailable"
+        )
+    token = getpass.getpass(f"Burp MCP token for {environment_name}: ")
+    if not token:
+        raise ValueError("Burp MCP token cannot be empty")
+    return token
+
+
 def _is_pagination_end(result: dict[str, Any]) -> bool:
     content = result.get("content")
     text = (
@@ -66,11 +82,7 @@ def _is_pagination_end(result: dict[str, Any]) -> bool:
 def _tools_command(args: argparse.Namespace) -> int:
     token = None
     if args.bearer_token_env:
-        token = os.environ.get(args.bearer_token_env)
-        if not token:
-            raise ValueError(
-                f"environment variable {args.bearer_token_env} is not set"
-            )
+        token = _read_bearer_token(args.bearer_token_env)
     with MCPClient(
         args.endpoint,
         bearer_token=token,
@@ -123,11 +135,7 @@ def _setup_command(args: argparse.Namespace) -> int:
     validate_local_http_url(endpoint)
     token = None
     if args.bearer_token_env:
-        token = os.environ.get(args.bearer_token_env)
-        if not token:
-            raise ValueError(
-                f"environment variable {args.bearer_token_env} is not set"
-            )
+        token = _read_bearer_token(args.bearer_token_env)
 
     with MCPClient(
         endpoint,
@@ -314,9 +322,7 @@ def _collect_command(args: argparse.Namespace) -> int:
     if token_env:
         if not isinstance(token_env, str):
             raise ValueError("bearer_token_env must be an environment variable name")
-        token = os.environ.get(token_env)
-        if not token:
-            raise ValueError(f"environment variable {token_env} is not set")
+        token = _read_bearer_token(token_env)
 
     configured_names = set()
     for spec in tool_calls:

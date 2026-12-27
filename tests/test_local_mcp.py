@@ -8,8 +8,10 @@ import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest.mock import patch
 
+import deploy
 from copilot_contract import Store, create_engagement
 from copilot_contract.cli import main
 from copilot_contract.local_endpoint import LocalEndpointError, validate_local_http_url
@@ -395,6 +397,43 @@ class LocalMCPTests(unittest.TestCase):
                 self.assertEqual(revision["limits"]["max_requests"], 0)
             finally:
                 store.close()
+
+    def test_missing_bearer_token_is_requested_without_echo(self):
+        from copilot_contract.cli import _read_bearer_token
+
+        with patch.dict("os.environ", {"BURP_ASSIST_TEST_TOKEN": ""}):
+            with patch("copilot_contract.cli.sys.stdin.isatty", return_value=True):
+                with patch(
+                    "copilot_contract.cli.getpass.getpass", return_value="secret-token"
+                ) as prompt:
+                    self.assertEqual(
+                        _read_bearer_token("BURP_ASSIST_TEST_TOKEN"), "secret-token"
+                    )
+                    prompt.assert_called_once()
+
+    def test_bootstrap_installs_then_runs_guided_setup_without_persisting_token(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".venv").mkdir()
+            with patch.object(deploy, "ROOT", root):
+                with patch("builtins.input", return_value="1"):
+                    with patch.object(
+                        deploy.getpass, "getpass", return_value="temporary-secret"
+                    ):
+                        with patch.object(deploy.subprocess, "run") as run:
+                            output = io.StringIO()
+                            with contextlib.redirect_stdout(output):
+                                self.assertEqual(deploy.main(), 0)
+
+            calls = [call.args[0] for call in run.call_args_list]
+            self.assertIn("pip", calls[0])
+            self.assertIn("setup", calls[1])
+            self.assertIn("streamable-http", calls[1])
+            self.assertNotIn("temporary-secret", " ".join(calls[1]))
+            self.assertEqual(
+                run.call_args_list[1].kwargs["env"]["BURP_MCP_TOKEN"],
+                "temporary-secret",
+            )
 
     def test_collection_paginates_bounded_history_and_audits_end_marker(self):
         _LegacySSEHandler.events = queue.Queue()

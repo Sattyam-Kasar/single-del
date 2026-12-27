@@ -7,32 +7,23 @@ tests.
 
 ## Quick start
 
-1. Clone the project, create a Python environment, and install it:
+1. Start the Burp MCP server on loopback, then run this single command:
 
    ```sh
-   git clone https://github.com/Sattyam-Kasar/single-del.git
-   cd single-del
-   python -m venv .venv
-   . .venv/bin/activate
-   python -m pip install -e .
+   git clone https://github.com/Sattyam-Kasar/single-del.git && cd single-del && python deploy.py
    ```
 
-2. Start the Burp MCP server on loopback. Run one of:
+   On Windows, use `py deploy.py` instead of `python deploy.py`.
 
-   ```sh
-   # Built-in Burp Professional MCP
-   read -rsp "Burp MCP agent token: " BURP_MCP_TOKEN; printf '\n'; export BURP_MCP_TOKEN
-   burp-assist setup --transport streamable-http --bearer-token-env BURP_MCP_TOKEN
-
-   # Or the PortSwigger MCP Server extension
-   burp-assist setup --transport legacy-sse
-   ```
-
-3. Follow the prompts to select read-only tools and enter your authorization
+2. Choose the built-in Burp MCP or legacy extension when prompted. The
+   bootstrap creates a virtual environment and installs the project. Follow
+   the prompts to select read-only tools and enter your authorization
    reference and in-scope domain(s). Setup writes `burp-assist.json` and
    `burp-assist.sqlite` (both are git-ignored); it does not collect Burp data
    or send traffic.
-4. With Ollama running and a model installed, collect and analyze:
+3. Activate the created `.venv` (`source .venv/bin/activate`, or
+   `.venv\Scripts\Activate.ps1` in PowerShell). With Ollama installed and
+   running with a model available, collect and analyze:
 
    ```sh
    burp-assist collect --config burp-assist.json
@@ -40,8 +31,8 @@ tests.
      --engagement-id YOUR_ENGAGEMENT_ID --model YOUR_LOCAL_MODEL
    ```
 
-Setup prints the engagement ID and ready-to-copy collect/analyze commands.
-The default endpoints are
+The setup output includes the engagement ID and ready-to-copy collect/analyze
+commands. The default endpoints are
 `127.0.0.1:9877/mcp` for built-in MCP and `127.0.0.1:9876/sse` for the
 extension. Add `--endpoint URL` to `burp-assist setup` to override a default.
 On Windows, use `.venv\Scripts\Activate.ps1` to activate the environment; the
@@ -153,8 +144,8 @@ that more data may remain. Each configured tool must appear in both
 
 For the built-in server, edit `mcp_endpoint` to
 `http://127.0.0.1:9877/mcp`, set `mcp_transport` to `streamable-http`, and add
-`"bearer_token_env": "BURP_MCP_TOKEN"`. The environment variable must be set
-in the shell before collection. For servers other than the legacy extension,
+`"bearer_token_env": "BURP_MCP_TOKEN"`. The CLI securely prompts for the token
+if the environment variable is unset. For servers other than the legacy extension,
 the MCP tool must advertise `readOnlyHint: true`; destructive tools are
 refused.
 

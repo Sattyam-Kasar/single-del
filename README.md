@@ -13,32 +13,20 @@ request-sending tool, or autonomous scan in this workflow.
 Requires Python 3.11 or newer.
 
 ```sh
-git clone https://github.com/Sattyam-Kasar/single-del.git
-cd single-del
-python -m venv .venv
-. .venv/bin/activate
-python -m pip install -e .
+git clone https://github.com/Sattyam-Kasar/single-del.git && cd single-del && python deploy.py
 ```
 
-In Burp, start its MCP server on loopback. For the built-in server, create a
-Burp agent and export its token before setup:
+Start the Burp MCP server on loopback first. The bootstrap creates a local
+Python environment, installs Burp Assist, asks which Burp MCP transport to
+use, securely prompts for the built-in server token, then launches the guided
+setup. Use `py deploy.py` instead of `python deploy.py` on Windows.
 
-```sh
-read -rsp "Burp MCP agent token: " BURP_MCP_TOKEN; printf '\n'; export BURP_MCP_TOKEN
-burp-assist setup --transport streamable-http --bearer-token-env BURP_MCP_TOKEN
-```
-
-For the PortSwigger MCP Server extension, use:
-
-```sh
-burp-assist setup --transport legacy-sse
-```
-
-The guided setup picks the default local endpoint, lists supported read-only
-history/finding tools, and lets you choose which to configure. It asks for a
-label, authorization reference, and in-scope domain(s), then creates
-`burp-assist.json` and `burp-assist.sqlite`. It does not collect evidence or
-send requests. Keep Ollama running locally with a model installed, then run:
+The wizard lists supported read-only history/finding tools and asks which to
+configure, plus an engagement label, authorization reference, and in-scope
+domain(s). It creates `burp-assist.json` and `burp-assist.sqlite`; it does not
+collect evidence or send requests. Install and start Ollama separately, then
+activate `.venv` (`source .venv/bin/activate` or
+`.venv\Scripts\Activate.ps1`) and run the displayed collect/analyze commands.
 
 ```sh
 burp-assist collect --config burp-assist.json
@@ -46,7 +34,7 @@ burp-assist analyze --database burp-assist.sqlite \
   --engagement-id YOUR_ENGAGEMENT_ID --model YOUR_LOCAL_MODEL
 ```
 
-Setup prints the engagement ID. If no supported tools appear, run
+If no supported tools appear, run
 `burp-assist tools` to inspect the Burp server. See the
 [deployment and testing guide](docs/DEPLOY_AND_TEST.md) for Windows
 activation, custom endpoints, and troubleshooting.
@@ -173,9 +161,9 @@ values, private-key blocks, and secret query parameters, but it is not a
 guarantee that all sensitive data is removed. Review collected artifacts
 before sharing them.
 
-If the MCP server requires a bearer token, store the token in an environment
-variable and set `bearer_token_env` in the config to that variable's name;
-never put the token directly in the JSON file.
+If the MCP server requires a bearer token, set `bearer_token_env` in the config
+to an environment variable name; the CLI securely prompts for it when the
+variable is unset. Never put the token directly in the JSON file.
 
 ## Analyze with local Ollama
 
