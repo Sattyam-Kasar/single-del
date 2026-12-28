@@ -39,8 +39,9 @@ tests.
 
 The setup output includes the engagement ID and ready-to-copy collect/analyze
 commands. The default endpoints are
-`127.0.0.1:9877/mcp` for built-in MCP and `127.0.0.1:9876/sse` for the
-extension. Add `--endpoint URL` to `burp-assist setup` to override a default.
+`127.0.0.1:9877/mcp` for built-in MCP and `127.0.0.1:9876/mcp` for the
+PortSwigger extension. Add `--endpoint URL` to `burp-assist setup` to override
+a default.
 On Windows, use `.venv\Scripts\Activate.ps1` to activate the environment; the
 project commands are otherwise the same.
 
@@ -100,19 +101,21 @@ available to monitor calls and pause the agent if needed.
 
 ### PortSwigger MCP Server extension
 
-Enable the extension's local SSE server. Its default address is usually
-`http://127.0.0.1:9876/sse`; depending on the extension configuration, use
-the root URL instead:
+Use the extension's local Streamable HTTP server at
+`http://127.0.0.1:9876/mcp`. The MCP server returns a session ID from
+`initialize`; Burp Assist sends that ID on subsequent requests and negotiates
+the server-selected protocol version. No bearer token is needed for this
+local endpoint:
 
 ```sh
 burp-assist tools \
-  --endpoint http://127.0.0.1:9876/sse \
-  --transport legacy-sse
+  --endpoint http://127.0.0.1:9876/mcp \
+  --transport streamable-http
 ```
 
-If the extension requests a different port or endpoint, use the exact
-loopback URL shown in its MCP settings. The packaged stdio proxy is not
-supported by this project.
+If an older extension configuration exposes only SSE, connect manually with
+`--transport legacy-sse` and the loopback SSE endpoint, typically
+`http://127.0.0.1:9876/sse`. The packaged stdio proxy is not supported.
 
 For this extension, Burp Assist's fixed read-only allowlist includes
 `get_proxy_http_history`, `get_proxy_websocket_history`, and

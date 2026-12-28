@@ -3,9 +3,10 @@
 Burp Assist collects selected Burp MCP evidence, redacts common credentials,
 stores evidence and audit events in SQLite, and asks a local Ollama model for
 an evidence-cited Stage-1 application reconnaissance and attack-surface
-report. Both the modern
-Professional MCP server and the legacy PortSwigger MCP Server extension are
-supported. Burp MCP and Ollama must be reachable on the same laptop through
+report. Both the built-in Burp Professional MCP server and the PortSwigger
+MCP Server extension's Streamable HTTP endpoint are supported. Legacy SSE is
+also available as a manual compatibility transport. Burp MCP and Ollama must
+be reachable on the same laptop through
 loopback addresses. There is no Tailnet, Colab connection, remote model call,
 request-sending tool, or autonomous scan in this workflow.
 
@@ -64,19 +65,22 @@ burp-assist tools \
   --bearer-token-env BURP_MCP_TOKEN
 ```
 
-**PortSwigger MCP Server extension** uses legacy SSE, usually at
-`http://127.0.0.1:9876/sse` (some configurations use the root URL):
+**PortSwigger MCP Server extension** uses Streamable HTTP at
+`http://127.0.0.1:9876/mcp`. Burp Assist negotiates the MCP protocol version
+and reuses the `MCP-Session-Id` returned by initialize; this endpoint does not
+need a bearer token:
 
 ```sh
 burp-assist tools \
-  --endpoint http://127.0.0.1:9876/sse \
-  --transport legacy-sse
+  --endpoint http://127.0.0.1:9876/mcp \
+  --transport streamable-http
 ```
 
-These are different servers/transports; select the one installed in Burp.
-Both commands only initialize MCP and list tools. They do not call a tool or
-send requests to a target. The extension's packaged stdio proxy is not
-supported. See [Burp MCP](https://portswigger.net/burp/pro/mcp-server) and the
+For older extension configurations that expose SSE, select `legacy-sse` and
+use the exact local SSE URL, commonly `http://127.0.0.1:9876/sse`. `tools`
+only initializes MCP and lists tools; it does not call tools or send requests
+to a target. The extension's packaged stdio proxy is not supported. See
+[Burp MCP](https://portswigger.net/burp/pro/mcp-server) and the
 [extension's transport notes](https://github.com/PortSwigger/mcp-server).
 
 ## Manual engagement record

@@ -14,7 +14,7 @@ from urllib.parse import urljoin, urlsplit
 
 from .local_endpoint import validate_local_http_url
 
-PROTOCOL_VERSION = "2025-03-26"
+PROTOCOL_VERSION = "2025-06-18"
 LEGACY_SSE_PROTOCOL_VERSION = "2024-11-05"
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 MAX_REQUEST_BYTES = 2 * 1024 * 1024
@@ -234,6 +234,10 @@ class MCPClient:
         )
         if not isinstance(result, dict):
             raise MCPError("MCP initialize result must be an object")
+        protocol_version = result.get("protocolVersion")
+        if not isinstance(protocol_version, str) or not protocol_version:
+            raise MCPError("MCP initialize result has no protocol version")
+        self._protocol_version = protocol_version
         self._initialized = True
         self._notify("notifications/initialized")
         return result

@@ -24,11 +24,19 @@ from copilot_contract.store import put_artifact
 
 class _BurpMCPHandler(BaseHTTPRequestHandler):
     calls = []
+    received_headers = []
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
         message = json.loads(self.rfile.read(length))
         type(self).calls.append(message)
+        type(self).received_headers.append(
+            {
+                "method": message.get("method"),
+                "session_id": self.headers.get("MCP-Session-Id"),
+                "protocol_version": self.headers.get("MCP-Protocol-Version"),
+            }
+        )
         if message.get("method") == "notifications/initialized":
             self.send_response(202)
             self.end_headers()
@@ -36,7 +44,7 @@ class _BurpMCPHandler(BaseHTTPRequestHandler):
         method = message["method"]
         if method == "initialize":
             result = {
-                "protocolVersion": "2025-03-26",
+                "protocolVersion": "2025-06-18",
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "local-test-burp", "version": "0"},
             }
@@ -244,6 +252,7 @@ class LocalMCPTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         _BurpMCPHandler.calls = []
+        _BurpMCPHandler.received_headers = []
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _BurpMCPHandler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
@@ -438,6 +447,37 @@ class LocalMCPTests(unittest.TestCase):
             )
             self.assertIn("Transport / endpoint", output.getvalue())
             self.assertIn("Streamable HTTP / 127.0.0.1:9877/mcp", output.getvalue())
+
+    def test_deploy_extension_option_uses_mcp_session_endpoint_without_token(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".venv").mkdir()
+            with patch.object(deploy, "ROOT", root):
+                with patch.object(
+                    deploy.subprocess,
+                    "run",
+                    side_effect=[
+                        SimpleNamespace(returncode=0),
+                        SimpleNamespace(returncode=0),
+                    ],
+                ) as run:
+                    with patch("builtins.input", return_value="2"):
+                        with patch.object(deploy.getpass, "getpass") as token_prompt:
+                            with contextlib.redirect_stdout(io.StringIO()):
+                                self.assertEqual(deploy.main(), 0)
+            setup_command = run.call_args_list[1].args[0]
+            self.assertIn("--transport", setup_command)
+            self.assertEqual(
+                setup_command[setup_command.index("--transport") + 1],
+                "streamable-http",
+            )
+            self.assertIn("--endpoint", setup_command)
+            self.assertEqual(
+                setup_command[setup_command.index("--endpoint") + 1],
+                "http://127.0.0.1:9876/mcp",
+            )
+            self.assertNotIn("--bearer-token-env", setup_command)
+            token_prompt.assert_not_called()
 
     def test_deploy_rerun_detects_existing_setup_without_prompts(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -686,6 +726,29 @@ class LocalMCPTests(unittest.TestCase):
                 "run_scan", {}, tools, operator_allowlist={"run_scan"}
             )
         self.assertEqual(len(_BurpMCPHandler.calls), before)
+
+    def test_streamable_http_negotiates_protocol_and_reuses_mcp_session_id(self):
+        client = MCPClient(self.endpoint)
+        self.addCleanup(client.close)
+        initialized = client.initialize()
+        client.list_tools()
+
+        self.assertEqual(initialized["protocolVersion"], "2025-06-18")
+        self.assertEqual(client.session_id, "local-session")
+        notification = next(
+            item
+            for item in _BurpMCPHandler.received_headers
+            if item["method"] == "notifications/initialized"
+        )
+        tools_request = next(
+            item
+            for item in _BurpMCPHandler.received_headers
+            if item["method"] == "tools/list"
+        )
+        self.assertEqual(notification["session_id"], "local-session")
+        self.assertEqual(notification["protocol_version"], "2025-06-18")
+        self.assertEqual(tools_request["session_id"], "local-session")
+        self.assertEqual(tools_request["protocol_version"], "2025-06-18")
 
     def test_read_only_result_is_recursively_redacted(self):
         client = MCPClient(self.endpoint)

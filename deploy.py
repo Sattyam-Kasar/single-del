@@ -151,7 +151,7 @@ def main() -> int:
                 (
                     "2",
                     "PortSwigger extension",
-                    "Legacy SSE / 127.0.0.1:9876/sse",
+                    "Streamable HTTP / 127.0.0.1:9876/mcp",
                     "None",
                 ),
             ],
@@ -163,7 +163,7 @@ def main() -> int:
         print(_paint("Choose 1 or 2.", _ERROR, sys.stderr), file=sys.stderr)
         return 2
 
-    transport = "streamable-http" if choice == "1" else "legacy-sse"
+    transport = "streamable-http"
     command = [
         str(python),
         "-m",
@@ -172,6 +172,8 @@ def main() -> int:
         "--transport",
         transport,
     ]
+    if choice == "2":
+        command.extend(["--endpoint", "http://127.0.0.1:9876/mcp"])
     child_env = os.environ.copy()
     if choice == "1":
         token = getpass.getpass(
