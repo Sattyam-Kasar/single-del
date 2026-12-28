@@ -750,6 +750,75 @@ class LocalMCPTests(unittest.TestCase):
         self.assertEqual(tools_request["session_id"], "local-session")
         self.assertEqual(tools_request["protocol_version"], "2025-06-18")
 
+    def test_streamable_http_returns_on_sse_response_without_waiting_for_stream_end(self):
+        class OpenSSEHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            release_stream = threading.Event()
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                message = json.loads(self.rfile.read(length))
+                method = message["method"]
+                if method == "initialize":
+                    body = json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": message["id"],
+                            "result": {
+                                "protocolVersion": "2025-06-18",
+                                "capabilities": {"tools": {}},
+                                "serverInfo": {"name": "burp-suite", "version": "test"},
+                            },
+                        }
+                    ).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("MCP-Session-Id", "stream-session")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if method == "notifications/initialized":
+                    self.send_response(202)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if method == "tools/list":
+                    message = json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": message["id"],
+                            "result": {"tools": [{"name": "read_history"}]},
+                        }
+                    )
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("MCP-Session-Id", "stream-session")
+                    self.end_headers()
+                    self.wfile.write(f"data: {message}\n\n".encode())
+                    self.wfile.flush()
+                    type(self).release_stream.wait(timeout=5)
+
+            def log_message(self, *_args):
+                return
+
+        OpenSSEHandler.release_stream.clear()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), OpenSSEHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with MCPClient(
+                f"http://127.0.0.1:{server.server_port}/mcp", timeout=2
+            ) as client:
+                client.initialize()
+                tools = client.list_tools()
+            self.assertEqual(tools, [{"name": "read_history"}])
+        finally:
+            OpenSSEHandler.release_stream.set()
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
     def test_read_only_result_is_recursively_redacted(self):
         client = MCPClient(self.endpoint)
         self.addCleanup(client.close)

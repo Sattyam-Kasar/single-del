@@ -159,6 +159,53 @@ class MCPClient:
             raise MCPError("MCP JSON-RPC response must be an object")
         return decoded
 
+    def _decode_streamable_sse(
+        self, response, request_id: int | None
+    ) -> dict[str, Any] | None:
+        if request_id is None:
+            raise MCPError("MCP event stream response has no matching request ID")
+        data_lines: list[str] = []
+        event_size = 0
+        while True:
+            line = response.readline(MAX_RESPONSE_BYTES + 1)
+            if len(line) > MAX_RESPONSE_BYTES:
+                raise MCPError("MCP event stream line exceeded the size limit")
+            if not line:
+                if data_lines:
+                    event_data = "\n".join(data_lines)
+                else:
+                    raise MCPError("MCP event stream closed before its response")
+            else:
+                decoded_line = line.decode("utf-8", errors="strict").rstrip("\r\n")
+                if decoded_line.startswith(":"):
+                    continue
+                if decoded_line.startswith("data:"):
+                    event_data = decoded_line[5:].lstrip()
+                    event_size += len(event_data.encode("utf-8"))
+                    if event_size > MAX_RESPONSE_BYTES:
+                        raise MCPError("MCP event exceeded the response size limit")
+                    data_lines.append(event_data)
+                    continue
+                if decoded_line != "":
+                    continue
+                event_data = "\n".join(data_lines)
+
+            if event_data:
+                try:
+                    message = json.loads(event_data)
+                except json.JSONDecodeError:
+                    message = None
+                if (
+                    isinstance(message, dict)
+                    and message.get("id") == request_id
+                    and ("result" in message or "error" in message)
+                ):
+                    return message
+            data_lines = []
+            event_size = 0
+            if not line:
+                raise MCPError("MCP event stream closed before its response")
+
     def _post(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         if self.transport == "legacy-sse":
             return self._post_sse(payload)
@@ -179,6 +226,8 @@ class MCPClient:
                     "MCP-Session-Id", self.session_id
                 )
                 content_type = response.headers.get("Content-Type", "")
+                if "text/event-stream" in content_type.lower():
+                    return self._decode_streamable_sse(response, payload.get("id"))
                 response_body = response.read(MAX_RESPONSE_BYTES + 1)
         except urllib.error.HTTPError as exc:
             raise MCPError(f"MCP HTTP request failed with status {exc.code}") from exc
