@@ -230,25 +230,39 @@ class MCPClient:
                     return self._decode_streamable_sse(response, payload.get("id"))
                 response_body = response.read(MAX_RESPONSE_BYTES + 1)
         except urllib.error.HTTPError as exc:
-            raise MCPError(f"MCP HTTP request failed with status {exc.code}") from exc
+            method = payload.get("method", "unknown method")
+            raise MCPError(
+                f"{method}: MCP HTTP request failed with status {exc.code}"
+            ) from exc
         except urllib.error.URLError as exc:
-            raise MCPError(f"could not reach local Burp MCP endpoint: {exc.reason}") from exc
+            method = payload.get("method", "unknown method")
+            raise MCPError(
+                f"{method}: could not reach local Burp MCP endpoint: {exc.reason}"
+            ) from exc
         except TimeoutError as exc:
-            raise MCPError("local Burp MCP endpoint timed out") from exc
+            method = payload.get("method", "unknown method")
+            raise MCPError(
+                f"timed out waiting for local Burp MCP response to {method}"
+            ) from exc
         if len(response_body) > MAX_RESPONSE_BYTES:
             raise MCPError("MCP response exceeded the configured size limit")
         return self._decode_response(response_body, content_type)
 
     def _rpc(self, method: str, params: dict[str, Any] | None = None) -> Any:
         request_id = self._next_id()
-        response = self._post(
-            {
-                "jsonrpc": "2.0",
-                "id": request_id,
-                "method": method,
-                "params": params or {},
-            }
-        )
+        try:
+            response = self._post(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": method,
+                    "params": params or {},
+                }
+            )
+        except MCPError as exc:
+            if str(exc).startswith(f"{method}:") or f"to {method}" in str(exc):
+                raise
+            raise MCPError(f"{method}: {exc}") from exc
         if response is None and self.transport == "legacy-sse":
             response = self._wait_sse_response(request_id)
         if response is None:
@@ -262,13 +276,15 @@ class MCPClient:
         return response.get("result")
 
     def _notify(self, method: str, params: dict[str, Any] | None = None) -> None:
-        self._post(
-            {
-                "jsonrpc": "2.0",
-                "method": method,
-                "params": params or {},
-            }
-        )
+        notification = {"jsonrpc": "2.0", "method": method}
+        if params:
+            notification["params"] = params
+        try:
+            self._post(notification)
+        except MCPError as exc:
+            if str(exc).startswith(f"{method}:") or f"to {method}" in str(exc):
+                raise
+            raise MCPError(f"{method}: {exc}") from exc
 
     def initialize(self) -> dict[str, Any]:
         if self.transport == "legacy-sse":

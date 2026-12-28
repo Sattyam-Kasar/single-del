@@ -749,6 +749,12 @@ class LocalMCPTests(unittest.TestCase):
         self.assertEqual(notification["protocol_version"], "2025-06-18")
         self.assertEqual(tools_request["session_id"], "local-session")
         self.assertEqual(tools_request["protocol_version"], "2025-06-18")
+        initialized_notification = next(
+            item
+            for item in _BurpMCPHandler.calls
+            if item.get("method") == "notifications/initialized"
+        )
+        self.assertNotIn("params", initialized_notification)
 
     def test_streamable_http_returns_on_sse_response_without_waiting_for_stream_end(self):
         class OpenSSEHandler(BaseHTTPRequestHandler):

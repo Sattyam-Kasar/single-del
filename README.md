@@ -53,6 +53,10 @@ activation, custom endpoints, and troubleshooting.
 `burp-assist tools` lists server tools and schemas without invoking them.
 Start the MCP server in Burp and keep it bound to loopback.
 
+To update an existing clone before rerunning setup, run `git pull --ff-only`
+from the repository directory. `deploy.py` reuses the checkout and does not
+silently fetch or replace local source changes.
+
 **Built-in Burp Professional MCP** uses Streamable HTTP and the default
 `http://127.0.0.1:9877/mcp` endpoint. In Burp, create an agent and its token.
 Enter the token without echoing it, then inspect the tools:

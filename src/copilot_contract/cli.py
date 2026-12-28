@@ -388,6 +388,13 @@ def _collect_command(args: argparse.Namespace) -> int:
 
     saved = []
     warnings = []
+    print(
+        _paint(
+            f"Connecting to {endpoint} using {transport}...",
+            _INFO,
+        ),
+        file=sys.stderr,
+    )
     with MCPClient(
         endpoint,
         bearer_token=token,
@@ -395,6 +402,10 @@ def _collect_command(args: argparse.Namespace) -> int:
         transport=transport,
     ) as client:
         client.initialize()
+        print(
+            _paint("MCP session initialized; requesting tool inventory...", _INFO),
+            file=sys.stderr,
+        )
         available = client.list_tools()
         store = Store(database)
         try:

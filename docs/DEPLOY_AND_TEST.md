@@ -45,6 +45,11 @@ a default.
 On Windows, use `.venv\Scripts\Activate.ps1` to activate the environment; the
 project commands are otherwise the same.
 
+When applying a newer published fix to an existing clone, first run
+`git pull --ff-only` from the repository directory, then rerun
+`python deploy.py`. The bootstrap reuses the existing checkout and does not
+silently fetch updates or overwrite local source changes.
+
 ## Requirements
 
 - Python 3.11 or later.
@@ -116,6 +121,12 @@ burp-assist tools \
 If an older extension configuration exposes only SSE, connect manually with
 `--transport legacy-sse` and the loopback SSE endpoint, typically
 `http://127.0.0.1:9876/sse`. The packaged stdio proxy is not supported.
+
+If setup times out, note whether it printed “MCP session initialized; requesting
+tool inventory...”. If it did, the timeout occurred during `tools/list`; if
+not, it happened during initialize or the initialized notification. The error
+also names the MCP method that timed out. Verify the endpoint from the same
+machine and port Burp is listening on.
 
 For this extension, Burp Assist's fixed read-only allowlist includes
 `get_proxy_http_history`, `get_proxy_websocket_history`, and
