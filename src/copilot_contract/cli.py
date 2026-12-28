@@ -232,9 +232,9 @@ def _setup_command(args: argparse.Namespace) -> int:
         )
     )
     choice = input(
-        _paint("Select numbers separated by commas, or Enter for all: ", "1")
+        _paint("Select numbers separated by commas, or type 'all': ", "1")
     ).strip()
-    if choice:
+    if choice and choice.lower() != "all":
         try:
             selected_indexes = {
                 int(part.strip()) for part in choice.split(",") if part.strip()

@@ -347,6 +347,12 @@ class LocalMCPTests(unittest.TestCase):
                         "annotations": {"readOnlyHint": True},
                     },
                     {
+                        "name": "get_active_editor_contents",
+                        "description": "Read the current editor contents.",
+                        "inputSchema": {"type": "object"},
+                        "annotations": {"readOnlyHint": True},
+                    },
+                    {
                         "name": "send_request",
                         "description": "Send an HTTP request.",
                         "inputSchema": {"type": "object"},
@@ -372,7 +378,12 @@ class LocalMCPTests(unittest.TestCase):
             with patch("copilot_contract.cli.MCPClient", return_value=SetupClient()):
                 with patch(
                     "builtins.input",
-                    side_effect=["", "authorized-test", "program-123", "example.test"],
+                    side_effect=[
+                        "all",
+                        "authorized-test",
+                        "program-123",
+                        "example.test",
+                    ],
                 ):
                     output = io.StringIO()
                     with contextlib.redirect_stdout(output):
@@ -394,7 +405,8 @@ class LocalMCPTests(unittest.TestCase):
             with open(config_path, encoding="utf-8") as file:
                 config = json.load(file)
             self.assertEqual(
-                [tool["name"] for tool in config["tools"]], ["get_proxy_history"]
+                [tool["name"] for tool in config["tools"]],
+                ["get_proxy_history", "get_active_editor_contents"],
             )
             self.assertEqual(config["tools"][0]["arguments"], {"count": 25, "offset": 0})
 
