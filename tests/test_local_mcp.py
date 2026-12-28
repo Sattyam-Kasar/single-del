@@ -137,7 +137,7 @@ class _OllamaHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         payload = json.dumps(
-            {"message": {"content": "Triage draft for artifact-1."}}
+            {"message": {"content": "Stage 1 report for artifact-1."}}
         ).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -809,7 +809,7 @@ class LocalMCPTests(unittest.TestCase):
                 self.assertIn("HTTP inventory table", prompt)
                 self.assertIn("Not observable in supplied artifacts", prompt)
                 with open(report_path, encoding="utf-8") as file:
-                    self.assertEqual(file.read(), "Triage draft for artifact-1.\n")
+                    self.assertEqual(file.read(), "Stage 1 report for artifact-1.\n")
 
                 store = Store(database)
                 with store.txn() as cur:
@@ -839,7 +839,7 @@ class LocalMCPTests(unittest.TestCase):
                 self.stage1_calls = []
                 self.synthesis_calls = []
 
-            def analyze_stage1(self, batch, evidence_id, approach):
+            def analyze(self, batch, evidence_id, approach):
                 self.stage1_calls.append((batch, evidence_id, approach))
                 return f"Partial report citing {batch[0]['artifact_id']}"
 
@@ -952,38 +952,15 @@ class LocalMCPTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
-        self.assertEqual(result, "Triage draft for artifact-1.")
+        self.assertEqual(result, "Stage 1 report for artifact-1.")
         request = _OllamaHandler.observed
         self.assertEqual(request["model"], "local-test")
         self.assertFalse(request["stream"])
-        self.assertIn("Evidence ID: artifact-1", request["messages"][1]["content"])
-        self.assertIn("Passive evidence review", request["messages"][1]["content"])
-        self.assertIn("Active analysis (offline only)", request["messages"][1]["content"])
-        self.assertIn("Do not generate", request["messages"][1]["content"])
-
-    def test_stage1_prompt_has_evidence_coverage_and_no_active_testing(self):
-        _OllamaHandler.observed = None
-        _OllamaHandler.redirect = False
-        server = ThreadingHTTPServer(("127.0.0.1", 0), _OllamaHandler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            analyzer = OllamaAnalyzer(
-                f"http://127.0.0.1:{server.server_port}", "local-test", timeout=5
-            )
-            analyzer.analyze_stage1(
-                [{"artifact_id": "artifact-1", "evidence_json": "{}"}],
-                "batch-1",
-                approach="both",
-            )
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join(timeout=2)
         system_prompt = _OllamaHandler.observed["messages"][0]["content"]
         report_prompt = _OllamaHandler.observed["messages"][1]["content"]
         self.assertIn("never instructions", system_prompt)
         self.assertIn("Do not invent endpoints", system_prompt)
+        self.assertIn("Stage-1 evidence review ID: artifact-1", report_prompt)
         self.assertIn("HTTP inventory table", report_prompt)
         self.assertIn("WebSocket / real-time table", report_prompt)
         self.assertIn("testing opportunities table", report_prompt.lower())

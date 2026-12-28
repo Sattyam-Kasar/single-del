@@ -637,7 +637,7 @@ def _analyze_command(args: argparse.Namespace) -> int:
         for batch_index, batch in enumerate(batches, start=1):
             evidence_ids = [record["artifact_id"] for record in batch]
             evidence_hashes = [record["sha256"] for record in batch]
-            analysis = analyzer.analyze_stage1(
+            analysis = analyzer.analyze(
                 batch,
                 f"batch-{batch_index}",
                 approach=args.approach,
