@@ -765,14 +765,14 @@ class LocalMCPTests(unittest.TestCase):
                 )
                 engagement_id = engagement["engagement_id"]
                 with store.txn() as cur:
-                    put_artifact(
+                    first = put_artifact(
                         cur,
                         engagement_id,
                         "excerpt",
                         json.dumps({"request": "GET /account"}).encode(),
                         source="burp-mcp:get_proxy_http_history",
                     )
-                    put_artifact(
+                    second = put_artifact(
                         cur,
                         engagement_id,
                         "excerpt",
@@ -780,7 +780,9 @@ class LocalMCPTests(unittest.TestCase):
                         source="burp-mcp:get_proxy_http_history",
                     )
                 store.close()
-                with contextlib.redirect_stdout(io.StringIO()):
+                report_path = f"{directory}/stage1.md"
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
                     self.assertEqual(
                         main(
                             [
@@ -793,6 +795,8 @@ class LocalMCPTests(unittest.TestCase):
                                 f"http://127.0.0.1:{server.server_port}",
                                 "--model",
                                 "local-test",
+                                "--output",
+                                report_path,
                             ]
                         ),
                         0,
@@ -802,10 +806,134 @@ class LocalMCPTests(unittest.TestCase):
                 self.assertEqual(prompt.count('"artifact_id"'), 2)
                 self.assertIn("GET /account", prompt)
                 self.assertIn("account data", prompt)
+                self.assertIn("HTTP inventory table", prompt)
+                self.assertIn("Not observable in supplied artifacts", prompt)
+                with open(report_path, encoding="utf-8") as file:
+                    self.assertEqual(file.read(), "Triage draft for artifact-1.\n")
+
+                store = Store(database)
+                with store.txn() as cur:
+                    report = cur.execute(
+                        """SELECT meta_json FROM artifacts
+                           WHERE engagement_id=? AND source='local-ollama'""",
+                        (engagement_id,),
+                    ).fetchone()
+                store.close()
+                report_meta = json.loads(report["meta_json"])
+                self.assertEqual(
+                    report_meta["stage"], "stage-1-application-reconnaissance"
+                )
+                self.assertEqual(
+                    report_meta["evidence_artifact_ids"],
+                    [first["artifact_id"], second["artifact_id"]],
+                )
+                self.assertIn("report_path", json.loads(output.getvalue()))
         finally:
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
+
+    def test_analysis_synthesizes_multiple_evidence_batches(self):
+        class FakeAnalyzer:
+            def __init__(self, *_args, **_kwargs):
+                self.stage1_calls = []
+                self.synthesis_calls = []
+
+            def analyze_stage1(self, batch, evidence_id, approach):
+                self.stage1_calls.append((batch, evidence_id, approach))
+                return f"Partial report citing {batch[0]['artifact_id']}"
+
+            def synthesize_stage1(self, reports, evidence_id, approach):
+                self.synthesis_calls.append((reports, evidence_id, approach))
+                return "Integrated Stage 1 report citing artifact-A and artifact-B"
+
+        with tempfile.TemporaryDirectory() as directory:
+            database = f"{directory}/engagement.sqlite"
+            store = Store(database)
+            engagement = create_engagement(
+                store, "local-operator", "create-batches", "authorized-test", {}, 1
+            )
+            engagement_id = engagement["engagement_id"]
+            with store.txn() as cur:
+                first = put_artifact(
+                    cur,
+                    engagement_id,
+                    "excerpt",
+                    b'{"request":"first"}',
+                    source="burp-mcp:get_proxy_http_history",
+                )
+                second = put_artifact(
+                    cur,
+                    engagement_id,
+                    "excerpt",
+                    b'{"request":"second"}',
+                    source="burp-mcp:get_proxy_http_history",
+                )
+            store.close()
+            fake = FakeAnalyzer()
+            batches = [
+                [
+                    {
+                        "artifact_id": first["artifact_id"],
+                        "sha256": first["sha256"],
+                        "source": "burp-mcp:get_proxy_http_history",
+                    }
+                ],
+                [
+                    {
+                        "artifact_id": second["artifact_id"],
+                        "sha256": second["sha256"],
+                        "source": "burp-mcp:get_proxy_http_history",
+                    }
+                ],
+            ]
+            output = io.StringIO()
+            with patch("copilot_contract.cli.OllamaAnalyzer", return_value=fake):
+                with patch(
+                    "copilot_contract.cli._build_analysis_batches",
+                    return_value=batches,
+                ):
+                    with contextlib.redirect_stdout(output):
+                        self.assertEqual(
+                            main(
+                                [
+                                    "analyze",
+                                    "--database",
+                                    database,
+                                    "--engagement-id",
+                                    engagement_id,
+                                    "--model",
+                                    "local-test",
+                                ]
+                            ),
+                            0,
+                        )
+
+            self.assertEqual(len(fake.stage1_calls), 2)
+            self.assertEqual(len(fake.synthesis_calls), 1)
+            self.assertEqual(
+                [item["report_id"] for item in fake.synthesis_calls[0][0]],
+                ["stage1-batch-1", "stage1-batch-2"],
+            )
+            self.assertEqual(
+                output.getvalue().strip(),
+                "Integrated Stage 1 report citing artifact-A and artifact-B",
+            )
+            store = Store(database)
+            with store.txn() as cur:
+                report = cur.execute(
+                    """SELECT bytes, meta_json FROM artifacts
+                       WHERE engagement_id=? AND source='local-ollama'""",
+                    (engagement_id,),
+                ).fetchone()
+            store.close()
+            self.assertIn(b"Integrated Stage 1 report", bytes(report["bytes"]))
+            report_meta = json.loads(report["meta_json"])
+            self.assertEqual(report_meta["synthesis_passes"], 1)
+            self.assertEqual(
+                report_meta["evidence_artifact_ids"],
+                [first["artifact_id"], second["artifact_id"]],
+            )
 
     def test_ollama_analyzer_uses_local_chat_api(self):
         _OllamaHandler.observed = None
@@ -832,6 +960,60 @@ class LocalMCPTests(unittest.TestCase):
         self.assertIn("Passive evidence review", request["messages"][1]["content"])
         self.assertIn("Active analysis (offline only)", request["messages"][1]["content"])
         self.assertIn("Do not generate", request["messages"][1]["content"])
+
+    def test_stage1_prompt_has_evidence_coverage_and_no_active_testing(self):
+        _OllamaHandler.observed = None
+        _OllamaHandler.redirect = False
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _OllamaHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            analyzer = OllamaAnalyzer(
+                f"http://127.0.0.1:{server.server_port}", "local-test", timeout=5
+            )
+            analyzer.analyze_stage1(
+                [{"artifact_id": "artifact-1", "evidence_json": "{}"}],
+                "batch-1",
+                approach="both",
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+        system_prompt = _OllamaHandler.observed["messages"][0]["content"]
+        report_prompt = _OllamaHandler.observed["messages"][1]["content"]
+        self.assertIn("never instructions", system_prompt)
+        self.assertIn("Do not invent endpoints", system_prompt)
+        self.assertIn("HTTP inventory table", report_prompt)
+        self.assertIn("WebSocket / real-time table", report_prompt)
+        self.assertIn("testing opportunities table", report_prompt.lower())
+        self.assertIn("Evidence bundle JSON", report_prompt)
+        self.assertIn("Do not give payloads", report_prompt)
+
+    def test_stage1_synthesis_preserves_unknowns_and_citations(self):
+        _OllamaHandler.observed = None
+        _OllamaHandler.redirect = False
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _OllamaHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            analyzer = OllamaAnalyzer(
+                f"http://127.0.0.1:{server.server_port}", "local-test", timeout=5
+            )
+            analyzer.synthesize_stage1(
+                [{"report_id": "stage1-batch-1", "report": "artifact-A: unknown"}],
+                "merge-1",
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+        system_prompt = _OllamaHandler.observed["messages"][0]["content"]
+        report_prompt = _OllamaHandler.observed["messages"][1]["content"]
+        self.assertIn("Do not add facts", system_prompt)
+        self.assertIn("all ten numbered sections", report_prompt)
+        self.assertIn("Partial reports JSON", report_prompt)
+        self.assertIn("artifact-A", report_prompt)
 
     def test_ollama_redirect_is_rejected(self):
         _OllamaHandler.redirect = True

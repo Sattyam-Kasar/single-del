@@ -592,6 +592,26 @@ def _build_analysis_batches(rows: list[Any]) -> list[list[dict[str, Any]]]:
     return batches
 
 
+def _build_report_batches(reports: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    batches: list[list[dict[str, Any]]] = []
+    current: list[dict[str, Any]] = []
+    for report in reports:
+        if len(canonical_json(report)) > MAX_ANALYSIS_CHARS:
+            raise ValueError(
+                f"Stage-1 partial report {report.get('report_id')} exceeds the "
+                "report synthesis input limit"
+            )
+        candidate = [*current, report]
+        if current and len(canonical_json(candidate)) > MAX_ANALYSIS_CHARS:
+            batches.append(current)
+            current = [report]
+        else:
+            current = candidate
+    if current:
+        batches.append(current)
+    return batches
+
+
 def _analyze_command(args: argparse.Namespace) -> int:
     validate_local_http_url(args.ollama_endpoint, allow_path=False)
     analyzer = OllamaAnalyzer(
@@ -600,7 +620,6 @@ def _analyze_command(args: argparse.Namespace) -> int:
         timeout=args.timeout,
     )
     store = Store(args.database)
-    analyses = []
     try:
         with store.txn() as cur:
             store.engagement_for_update(cur, args.engagement_id)
@@ -614,60 +633,148 @@ def _analyze_command(args: argparse.Namespace) -> int:
         if not rows:
             raise ValueError("no Burp MCP excerpts found for this engagement")
         batches = _build_analysis_batches(rows)
+        partial_reports = []
         for batch_index, batch in enumerate(batches, start=1):
             evidence_ids = [record["artifact_id"] for record in batch]
             evidence_hashes = [record["sha256"] for record in batch]
-            analysis = analyzer.analyze(
+            analysis = analyzer.analyze_stage1(
                 batch,
                 f"batch-{batch_index}",
                 approach=args.approach,
             )
             analysis = redact_sensitive(analysis)
-            output_bytes = analysis.encode("utf-8")
-            if len(output_bytes) > MAX_ARTIFACT_BYTES:
-                raise ValueError("Ollama analysis exceeded the 2 MiB artifact limit")
-            metadata = {
-                "evidence_artifact_ids": evidence_ids,
-                "evidence_sha256s": evidence_hashes,
-                "model": args.model,
-                "analysis_scope": (
-                    "defensive triage; analysis only; no requests or scans; "
-                    "analyst review required"
-                ),
-                "approach": args.approach,
-                "batch": batch_index,
-                "batch_count": len(batches),
-            }
-            with store.txn() as cur:
-                draft = put_artifact(
-                    cur,
-                    args.engagement_id,
-                    "draft",
-                    output_bytes,
-                    source="local-ollama",
-                    meta=metadata,
+            if len(analysis) > MAX_ANALYSIS_CHARS:
+                raise ValueError(
+                    f"Stage-1 report for batch {batch_index} exceeds the "
+                    "synthesis input limit; use a model with a shorter report"
                 )
-                audit.append(
-                    cur,
-                    args.engagement_id,
-                    "LOCAL_ANALYSIS_CREATED",
-                    {
-                        "analysis_artifact_id": draft["artifact_id"],
-                        "evidence_artifact_ids": evidence_ids,
-                        "model": args.model,
-                    },
-                    actor="local-operator",
-                )
-            analyses.append(
+            partial_reports.append(
                 {
+                    "report_id": f"stage1-batch-{batch_index}",
                     "evidence_artifact_ids": evidence_ids,
-                    "analysis_artifact_id": draft["artifact_id"],
-                    "analysis": analysis,
+                    "report": analysis,
                 }
             )
+
+        report_round = 0
+        while len(partial_reports) > 1:
+            report_round += 1
+            if report_round > 8:
+                raise ValueError(
+                    "Stage-1 reports could not be synthesized within 8 passes; "
+                    "reduce collected evidence or use a shorter-report model"
+                )
+            report_batches = _build_report_batches(partial_reports)
+            if len(report_batches) >= len(partial_reports):
+                raise ValueError(
+                    "Stage-1 reports are too large to combine; reduce collected "
+                    "evidence or use a shorter-report model"
+                )
+            merged_reports = []
+            for merge_index, report_batch in enumerate(report_batches, start=1):
+                merged = redact_sensitive(
+                    analyzer.synthesize_stage1(
+                        report_batch,
+                        f"synthesis-{report_round}-{merge_index}",
+                        approach=args.approach,
+                    )
+                )
+                if len(merged) > MAX_ANALYSIS_CHARS:
+                    raise ValueError(
+                        "Stage-1 synthesis output exceeds the synthesis input "
+                        "limit; use a model with a shorter report"
+                    )
+                merged_reports.append(
+                    {
+                        "report_id": f"stage1-synthesis-{report_round}-{merge_index}",
+                        "evidence_artifact_ids": list(
+                            dict.fromkeys(
+                                artifact_id
+                                for partial in report_batch
+                                for artifact_id in partial["evidence_artifact_ids"]
+                            )
+                        ),
+                        "report": merged,
+                    }
+                )
+            partial_reports = merged_reports
+
+        analysis = partial_reports[0]["report"]
+        evidence_ids = list(
+            dict.fromkeys(
+                record["artifact_id"]
+                for batch in batches
+                for record in batch
+            )
+        )
+        evidence_hashes = [
+            record["sha256"] for batch in batches for record in batch
+        ]
+        output_bytes = analysis.encode("utf-8")
+        if len(output_bytes) > MAX_ARTIFACT_BYTES:
+            raise ValueError("Stage-1 report exceeded the 2 MiB artifact limit")
+        metadata = {
+            "stage": "stage-1-application-reconnaissance",
+            "evidence_artifact_ids": evidence_ids,
+            "evidence_sha256s": evidence_hashes,
+            "model": args.model,
+            "analysis_scope": (
+                "evidence-backed reconnaissance; offline analysis only; "
+                "no requests or scans; analyst review required"
+            ),
+            "approach": args.approach,
+            "evidence_batch_count": len(batches),
+            "synthesis_passes": report_round,
+        }
+        with store.txn() as cur:
+            draft = put_artifact(
+                cur,
+                args.engagement_id,
+                "draft",
+                output_bytes,
+                source="local-ollama",
+                meta=metadata,
+            )
+            audit.append(
+                cur,
+                args.engagement_id,
+                "LOCAL_ANALYSIS_CREATED",
+                {
+                    "analysis_artifact_id": draft["artifact_id"],
+                    "evidence_artifact_ids": evidence_ids,
+                    "model": args.model,
+                    "stage": "stage-1-application-reconnaissance",
+                },
+                actor="local-operator",
+            )
+        if args.output:
+            output_path = Path(args.output)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with output_path.open("x", encoding="utf-8") as file:
+                    file.write(analysis)
+                    file.write("\n")
+            except FileExistsError as exc:
+                raise ValueError(
+                    f"report output already exists: {output_path}; choose another "
+                    "path to avoid overwriting it"
+                ) from exc
+            print(
+                json.dumps(
+                    {
+                        "report_path": str(output_path),
+                        "analysis_artifact_id": draft["artifact_id"],
+                        "evidence_artifact_ids": evidence_ids,
+                        "evidence_batch_count": len(batches),
+                        "synthesis_passes": report_round,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(analysis)
     finally:
         store.close()
-    print(json.dumps({"analyses": analyses}, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -728,6 +835,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     analyze.add_argument("--database", required=True)
     analyze.add_argument("--engagement-id", required=True)
+    analyze.add_argument(
+        "--output",
+        help="optional Markdown report path; fails if the path already exists",
+    )
     analyze.add_argument("--ollama-endpoint", default="http://127.0.0.1:11434")
     analyze.add_argument("--model", required=True)
     analyze.add_argument(
@@ -735,8 +846,8 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("both", "passive", "active"),
         default="both",
         help=(
-            "analysis lens; active is offline hypothesis review, not active "
-            "testing (default: both)"
+            "Stage-1 analysis lens; active means offline hypothesis prioritization "
+            "only, not active testing (default: both)"
         ),
     )
     analyze.add_argument("--timeout", type=float, default=180)

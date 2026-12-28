@@ -33,7 +33,8 @@ tests.
    ```sh
    burp-assist collect --config burp-assist.json
    burp-assist analyze --database burp-assist.sqlite \
-     --engagement-id YOUR_ENGAGEMENT_ID --model YOUR_LOCAL_MODEL
+     --engagement-id YOUR_ENGAGEMENT_ID --model YOUR_LOCAL_MODEL \
+     --output stage1-assessment.md
    ```
 
 The setup output includes the engagement ID and ready-to-copy collect/analyze
@@ -174,22 +175,34 @@ Ensure Ollama is running and the chosen model is present:
 ollama list
 ```
 
-Then analyze all collected Burp MCP excerpts for the engagement:
+Then generate a Stage-1 reconnaissance report from the collected Burp MCP
+excerpts for the engagement:
 
 ```sh
 burp-assist analyze \
   --database burp-assist.sqlite \
   --engagement-id YOUR_ENGAGEMENT_ID \
   --model YOUR_LOCAL_MODEL \
-  --approach both
+  --approach both \
+  --output stage1-assessment.md
 ```
 
-The default endpoint is `http://127.0.0.1:11434`. `both` produces separate
-passive observations and offline hypotheses. `passive` limits output to
-observations; `active` means offline hypothesis review only, not active
-testing. Related artifacts are grouped for correlation; large artifacts are
-marked truncated and input groups are bounded. Drafts name the artifacts they
-analyzed and are saved in SQLite with audit entries.
+The default endpoint is `http://127.0.0.1:11434`. Markdown is printed to
+stdout; `--output` saves a copy and refuses to overwrite an existing file.
+The report covers observed HTTP/API inventory, parameters, WebSocket/real-time
+evidence, auth/session and access-control observations, workflows,
+sensitive-data evidence, prioritized security leads, and missing-evidence
+requirements. `both` includes observed facts and offline testing priorities;
+`passive` focuses on facts; `active` means offline hypothesis prioritization,
+not active testing. Bounded artifact batches are analyzed and synthesized
+into one report, citing artifact IDs. The report is saved in SQLite with audit
+entries.
+
+The report covers only artifacts returned by configured read-only Burp MCP
+tools. It is not proof of a complete Burp project inventory. Uncollected Site
+Map, Logger, browser storage, source files, or unavailable protocol details
+are marked unknown/not provided. Model-generated architecture and security
+leads require analyst verification.
 
 Treat every model result as an unverified triage lead. Review the cited
 evidence in Burp before drawing conclusions. The model cannot invoke Burp

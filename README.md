@@ -2,7 +2,8 @@
 
 Burp Assist collects selected Burp MCP evidence, redacts common credentials,
 stores evidence and audit events in SQLite, and asks a local Ollama model for
-passive observations and offline security hypotheses. Both the modern
+an evidence-cited Stage-1 application reconnaissance and attack-surface
+report. Both the modern
 Professional MCP server and the legacy PortSwigger MCP Server extension are
 supported. Burp MCP and Ollama must be reachable on the same laptop through
 loopback addresses. There is no Tailnet, Colab connection, remote model call,
@@ -37,7 +38,8 @@ activate `.venv` (`source .venv/bin/activate` or
 ```sh
 burp-assist collect --config burp-assist.json
 burp-assist analyze --database burp-assist.sqlite \
-  --engagement-id YOUR_ENGAGEMENT_ID --model YOUR_LOCAL_MODEL
+  --engagement-id YOUR_ENGAGEMENT_ID --model YOUR_LOCAL_MODEL \
+  --output stage1-assessment.md
 ```
 
 If no supported tools appear, run
@@ -174,31 +176,36 @@ variable is unset. Never put the token directly in the JSON file.
 ## Analyze with local Ollama
 
 Install and start Ollama locally, then ensure the model you want is available
-(`ollama list`). Analyze the collected artifacts with:
+(`ollama list`). `analyze` runs the Stage-1 reconnaissance report over
+collected Burp artifacts. It prints Markdown to stdout; `--output` saves a
+copy and refuses to overwrite an existing file.
 
 ```sh
 burp-assist analyze \
   --database burp-assist.sqlite \
   --engagement-id YOUR_ENGAGEMENT_ID \
-  --model YOUR_LOCAL_MODEL
+  --model YOUR_LOCAL_MODEL \
+  --output stage1-assessment.md
 ```
 
 The default Ollama endpoint is `http://127.0.0.1:11434`. Override it only with
-a loopback URL. The model receives redacted evidence and returns a draft; it
-cannot invoke Burp tools. Treat output as hypotheses for an authorized human
-analyst to verify, not as confirmed vulnerabilities or a bounty report. Draft
-analyses are also stored in SQLite and linked to their source artifact in the
-audit log.
+a loopback URL. The report includes observed HTTP/API inventory, parameters,
+WebSocket/real-time data, auth/session and access-control observations,
+workflows, sensitive-data evidence, security leads, and missing evidence.
+Large captures are analyzed in bounded batches and synthesized into one
+report. Each report is saved in SQLite and linked to its source artifacts in
+the audit log.
 
 The default `--approach both` returns separate passive-observation and
 active-hypothesis sections. `--approach passive` limits analysis to recorded
 facts; `--approach active` derives cautious hypotheses from those facts.
 “Active” here means offline analysis only: the assistant cannot send probe
 requests, generate request payloads, or run active scans. Existing Burp
-records are the only evidence source. Related artifacts are grouped together
-for cross-evidence review; very large evidence is marked as truncated, and
-groups are split to stay within the local analysis input limit. Each draft
-lists the artifact IDs it analyzed.
+records are the only evidence source. The report is limited to data returned
+by configured read-only Burp tools; unavailable sources such as Site Map,
+Logger, source code, or browser storage are marked unknown, not assumed empty.
+Large evidence is marked truncated. Treat the report as an analyst aid, not a
+complete project inventory or verified vulnerability assessment.
 
 ## Limits and safety
 
